@@ -1,7 +1,7 @@
 # POA&M: plan de acción e hitos
 
 > **Sistema:** Devitrak (API Node + Go worker + dashboard y app web), alojado en IT Masters Ltd.
-> **Fecha de estado:** 2026-11-16 · **Revisado:** 2026-11-25 · **Responsable (POC):** Gustavo Rodriguez
+> **Fecha de estado:** 2026-11-16 · **Revisado:** 2026-11-25 y 2026-11-30 · **Responsable (POC):** Gustavo Rodriguez
 > **Alcance:** infraestructura del proveedor, VMs de producción y aplicación.
 > Las vulnerabilidades de dependencias de terceros van aparte, en
 > [`POAM_dependencias.md`](POAM_dependencias.md) (DEP-2026-001 a 003).
@@ -54,17 +54,23 @@ las VMs y la red. Para esos, nuestro hito es obtener su compromiso con una fecha
 | APP-2026-005 | Aplicación en el perfil de CGAdmin, servicios como LocalSystem | AC-6, CM-6 | Moderado | Devitrak | 2027-02-14 | Abierto |
 | APP-2026-006 | Sin alertas de seguridad sobre los eventos del audit trail | SI-4, AU-6 | Moderado | Devitrak | 2027-02-14 | Abierto |
 | APP-2026-007 | Sin escaneo de vulnerabilidades de las VMs | RA-5 | Moderado | Devitrak | 2027-02-14 | Abierto |
-| APP-2026-008 | 17 de 28 ajustes CIS L1 fuera de la línea base | CM-6 | Moderado | Devitrak | 2027-02-14 | Abierto |
+| APP-2026-008 | 19 de 30 ajustes CIS L1 fuera de la línea base (21 de 30 en DEVITRACKAPP) | CM-6 | Moderado | Devitrak | 2027-02-14 | Abierto |
 | APP-2026-009 | Software ajeno a producción en las dos VMs, con Docker en marcha | CM-7 | Moderado | Devitrak | 2027-02-14 | Abierto |
 | APP-2026-010 | `/health` sin sonda real: el monitor no detecta degradación | SI-4 | Bajo | Devitrak | 2027-05-15 | Abierto |
 | APP-2026-011 | Protección de la rama `main` no aplicada | CM-3, CM-5 | Bajo | Devitrak | 2027-05-15 | **Cerrado 2026-11-25** |
 | APP-2026-012 | Retransmisión NTLM posible en la red plana | SC-8, IA-2, CM-6 | Moderado | Compartido | 2027-02-14 | Abierto |
-| APP-2026-013 | Los errores internos se devuelven al cliente (~351 sitios) | SI-11 | Moderado | Devitrak | 2027-02-15 | Abierto |
+| APP-2026-013 | Los errores internos se devuelven al cliente (~351 sitios; 14 al 2026-11-30) | SI-11 | Moderado | Devitrak | 2027-02-15 | Abierto, en remediación avanzada |
 | APP-2026-014 | CORS de producción acepta `localhost` con credenciales | AC-4, SC-7 | Moderado | Devitrak | 2027-02-15 | Abierto |
+| APP-2026-015 | `platform_audit_log` es de solo-inserción por convención, no por permisos | AU-9 | Moderado | Devitrak | 2027-02-15 | Abierto |
+| APP-2026-016 | Sin fecha de baja de cliente: los 120 días de retención no se cuentan desde ella | AU-11, SI-12 | Bajo | Devitrak | 2027-02-15 | Abierto |
 
-Cuatro altos, dieciocho moderados y dos bajos en la medición del 2026-11-16. Tras la
-revisión del 2026-11-25 quedan **23 abiertos**: cuatro altos, dieciocho moderados y uno
-bajo. Los tres altos de infraestructura son el mismo problema visto desde tres lados:
+Cuatro altos, dieciocho moderados y dos bajos en la medición del 2026-11-16. Tras las
+revisiones del 2026-11-25 y el 2026-11-30 quedan **25 abiertos**: cuatro altos,
+diecinueve moderados y dos bajos. El recuento sube, y no porque algo haya empeorado:
+APP-2026-015 y APP-2026-016 se detectaron el 2026-11-18 y tenían ficha, pero no estaban
+en esta tabla, así que el resumen venía contando dos de menos.
+
+Los tres altos de infraestructura son el mismo problema visto desde tres lados:
 cualquiera en internet puede intentar entrar a las VMs, nada lo frena y la capa de
 virtualización no recibe parches.
 
@@ -84,6 +90,30 @@ auditoría, lista cerrada de operadores). Tres entradas no coincidían con la re
 Ningún otro hallazgo cambió de estado. **El único alto que depende solo de nosotros,
 APP-2026-001, vence el 2026-12-16 y no ha arrancado.** Informe completo de la revisión
 en [`GOVRAMP_status_2026-11-25.md`](GOVRAMP_status_2026-11-25.md).
+
+### Revisión del 2026-11-30
+
+Cinco días, medidos contra `origin/main` en `04d0e45` (2026-11-26) y
+`origin/release/observabilidad` en `06558fa` (2026-11-27). Entraron diez commits a
+`main`, y **desde el 2026-11-26 no ha entrado ninguno más**.
+
+| Hallazgo | Decía | Dice ahora |
+|---|---|---|
+| APP-2026-013 | 19 `JSON.stringify(error)`, 245 `msg: error` en crudo, 41 archivos; hito del 2026-12-05 sin empezar | **0** y **14**, en **13** archivos. El hito del 2026-12-05 se cumplió el 2026-11-26 con `helpers/errorResponder.js` |
+| Tabla resumen | 23 hallazgos abiertos | **25**: APP-2026-015 y APP-2026-016 tenían ficha desde el 2026-11-18 y faltaban en la tabla |
+| APP-2026-008 | 17 de 28 ajustes fuera de la línea base | 19 de 30 en DEVITRACKDB y 21 de 30 en DEVITRACKAPP, como ya decía su propia ficha |
+| APP-2026-002 | Hito del 2026-11-30: ventana medida tras el despliegue | **Incumplido.** La rotación está corregida en `main`, pero sin desplegar, así que no hay nada que medir |
+
+**Un hito del 2026-11-30 se incumple**, el de APP-2026-002, por el despliegue
+pendiente. El del alto **APP-2026-001** se cumplió el mismo día, ya entrada la tarde: la
+tabla de estado por proveedor está rellena con los nueve servicios. Lo que devolvió esa
+tabla es el verdadero titular de la jornada: **solo uno de los nueve está dentro de un
+perímetro autorizado que cubra la oferta que usamos**. Ver la ficha de APP-2026-001 y
+§5.1 de [`SA9_external_services.md`](SA9_external_services.md).
+
+Aviso de despliegue: el barrido de SI-11, la rotación de registros por proceso y el
+`offboardedAt` de APP-2026-016 están en git y **no en producción**. Informe completo y
+plan de ejecución en [`GOVRAMP_status_2026-11-30.md`](GOVRAMP_status_2026-11-30.md).
 
 ---
 
@@ -258,8 +288,9 @@ los plazos de abajo siguen corriendo: nada de lo que se haga se pierde en una mu
 | **Riesgo** | **Alto**, por alcance. Si alguno no tiene autorización, no puede quedar dentro del límite del sistema sin un plan: eso puede obligar a cambiar de proveedor, lo que es trabajo de meses. Es el hallazgo con más capacidad de alterar el calendario entero |
 | **Responsable** | Devitrak |
 | **Plan** | 1) Por cada servicio, recoger su estado publicado por el propio proveedor, con enlace y fecha de consulta, y qué controles se heredan (SA-9). 2) Diagrama de flujo de datos del SSP: qué datos salen, hacia dónde, por qué puerto y con qué cifrado, desde qué proceso. 3) Para el que no tenga autorización, entrada propia en este POA&M con alternativa evaluada |
-| **Hitos** | 2026-11-30: estado de los ~~siete~~ **nueve** servicios recopilado. 2026-12-16: diagrama de flujo de datos y decisión sobre los que no cumplan |
+| **Hitos** | ~~2026-11-30: estado de los nueve servicios recopilado~~ (hecho el 2026-11-30: eran siete en el plan original, son nueve, y están los nueve; ver abajo). 2026-12-16: diagrama de flujo de datos y decisión sobre los que no cumplan |
 | **Avance 2026-11-25** | Inventario hecho y datos que salen hacia cada servicio documentados, en [`SA9_external_services.md`](SA9_external_services.md): los nueve servicios, qué sale hacia cada uno y con qué sensibilidad, las seis preguntas que hay que hacerle a cada proveedor y la tabla de estado a rellenar. **Falta lo que depende de los proveedores**, que es el hito del 2026-11-30 |
+| **Avance 2026-11-30** | **Hito cumplido el mismo día.** La tabla §5 de [`SA9_external_services.md`](SA9_external_services.md) está rellena: estado FedRAMP/GovRAMP, SOC 2 Type II, región, enlace y controles heredados de los nueve servicios, cada celda leída hoy de la página publicada del proveedor. **El resultado es peor de lo que suponía el plan: solo uno de los nueve —Amazon S3, en `us-east-2`— está dentro de un perímetro autorizado que cubra la oferta que usamos.** MongoDB y Cloudflare sí tienen autorización, pero de un producto de gobierno aparte (Atlas for Government, Cloudflare for Government) que no es el que corre; Microsoft 365 comercial no tiene FedRAMP y en GovRAMP figura en estado Core, no Authorized; PlanetScale, Redis, SendGrid, Cloudinary y Stripe no tienen ninguna. El paso 3 del plan —entrada propia por cada servicio sin autorización— serían ocho entradas casi idénticas: §5.1 propone en su lugar **una sola, APP-2026-017**, con las ocho y su alternativa evaluada. Quedan cinco preguntas que no se pueden responder desde una página publicada (§5.2), el diagrama de flujo del 2026-12-16 y, todavía abierto desde el 2026-11-27, a dónde apunta `INVENTORY_IMPORT_WEBHOOK_URL` |
 | **Fecha programada** | 2026-12-16 (30 días) |
 | **Estado** | Abierto |
 
@@ -273,7 +304,7 @@ los plazos de abajo siguen corriendo: nada de lo que se haga se pierde en una mu
 | **Riesgo** | Moderado. FedRAMP pide 90 días en línea (AU-11). Además impide investigar un incidente de hace una semana, y debilita cualquier decisión que se apoye en "no hay eventos en el registro", como el paso de los modos a `enforce` (APP-2026-004) |
 | **Responsable** | Devitrak, con destino a acordar con IT Masters (IM-2026-008) |
 | **Plan** | 1) Revisar la rotación de `winston`: tamaño, número de archivos y por qué los antiguos sobreviven a los recientes. 2) Enviar `logs\` y el Event Log fuera de la VM, al destino que resulte de IM-2026-008. 3) Hasta tener destino, subir el tamaño y el número de archivos para cubrir 90 días. 4) En Windows: activar la auditoría de creación de procesos y el registro de bloques de PowerShell, y subir el registro de seguridad de 20 MB a 192 MB, que es lo que pide CIS |
-| **Hitos** | ~~2026-11-30: rotación corregida~~ (hecho el 2026-11-26, ver abajo); 2026-11-30: ventana medida tras el despliegue. 2026-12-15: auditoría de procesos y tamaño del registro de seguridad aplicados en las dos VMs. 2027-01-15: destino externo acordado. 2027-02-14: 90 días de retención verificados |
+| **Hitos** | ~~2026-11-30: rotación corregida~~ (hecho el 2026-11-26, ver abajo); ~~2026-11-30: ventana medida tras el despliegue~~ (**incumplido el 2026-11-30**: el despliegue sigue pendiente; nueva fecha, 2026-12-05). 2026-12-15: auditoría de procesos y tamaño del registro de seguridad aplicados en las dos VMs. 2027-01-15: destino externo acordado. 2027-02-14: 90 días de retención verificados |
 | **Avance 2026-11-26** | **Causa encontrada y corregida.** No era que la ventana fuese corta: la rotación estaba rota. `winston.transports.File` rota por tamaño y **cada proceso lleva su propio contador**; en la VM escribían en los mismos archivos las cuatro instancias de la API más los cuatro workers de la cola, así que **ocho** contadores independientes rotaban `combined.log` y se pisaban los índices. Por eso el 11-16 había `combined1.log` de mayo junto a un `combined.log` de noviembre: los recientes no sobrevivían, se renombraban encima de los viejos. Arreglado con **una serie por proceso** (`combined-api-0.log`, `combined-worker-heavy.log`…), capacidad a 10 MB × 12 por serie y los seis techos configurables por variable de entorno, porque el disco de la VM estaba al 10% libre en septiembre y ajustar la retención no debería exigir un despliegue. `scripts/summarize-warn-logs.js` lee las dos convenciones, la nueva y la que ya está escrita en el disco. **Verificado en la VM el 2026-11-26** tras desplegar `30517d0`: ocho series escribiendo, una por proceso (`combined-api-0` a `-3`, `combined-worker-{bulk,delete,email,heavy}`), ninguna vacía. **La ventana de 90 días se mide cuando haya corrido tiempo suficiente**, no ahora |
 | **Fecha programada** | 2027-02-14 (90 días) |
 | **Estado** | Abierto |
@@ -349,7 +380,7 @@ los plazos de abajo siguen corriendo: nada de lo que se haga se pierde en una mu
 | **Fecha programada** | 2027-02-14 (90 días) |
 | **Estado** | Abierto |
 
-### APP-2026-008 · 17 de 28 ajustes CIS L1 fuera de la línea base
+### APP-2026-008 · 19 de 30 ajustes CIS L1 fuera de la línea base
 
 | Campo | Valor |
 |---|---|
@@ -434,10 +465,11 @@ los plazos de abajo siguen corriendo: nada de lo que se haga se pierde en una mu
 | **Riesgo** | Moderado. No es ejecución ni acceso: es divulgación. El texto del motor revela nombres de tabla y de columna, posiciones del SQL y, en los 19 casos con `JSON.stringify`, a veces la consulta. Es material de reconocimiento, y un evaluador lo encuentra en diez minutos porque basta con mandar un cuerpo vacío |
 | **Responsable** | Devitrak |
 | **Plan** | No son 351 ediciones: un respondedor de errores común que registre el detalle con el id de petición y devuelva al cliente un mensaje genérico más ese id, aplicado por carpetas y apoyado en los tests que ya cubren esas rutas. Primero las rutas que el dashboard puede nombrar desde fuera, que son las que un evaluador prueba. El recuento es de grep: cada sitio hay que mirarlo para confirmar qué expone |
-| **Hitos** | 2026-12-05: respondedor común y las rutas que liste el dashboard. 2027-01-15: `mysql/controllers/` entero. 2027-02-15: el resto y medición de cierre |
+| **Hitos** | ~~2026-12-05: respondedor común y las rutas que liste el dashboard~~ (hecho el 2026-11-26). 2027-01-15: `mysql/controllers/` entero. 2027-02-15: el resto y medición de cierre |
 | **Medición 2026-11-25** | Sobre `origin/main`: **19** `JSON.stringify(error)` (los mismos 19), **245** respuestas con `msg: error` en crudo, **41** archivos. El commit `7553f50` arregló tres rutas; el recuento no se mueve. El primer hito (2026-12-05, respondedor común) **no está empezado** y quedan 10 días |
+| **Medición 2026-11-30** | Sobre `origin/main` en `04d0e45`: **0** `JSON.stringify(error)` y **14** respuestas con `msg: error`, en **13** archivos. El respondedor común es `helpers/errorResponder.js` (`06bc109`), y el barrido de `controller/` y `mysql/controllers/` entró con `2c956fe`, `146abd4` y `b42289d`. Los dos `JSON.stringify(error)` que quedan en el árbol son **comentarios**, no respuestas. De los 14 `msg: error`, seis son `error.message` propio, dos son `error.response.data` de axios y dos están en comentarios: **quedan unos ocho sitios reales por revisar uno a uno**, no 245. El hito del 2026-12-05 queda cumplido con nueve días de adelanto, y el del 2027-01-15 en buena parte. Falta la medición de cierre y, sobre todo, **desplegar**: hoy esto está arreglado en git y no en producción |
 | **Fecha programada** | 2027-02-15 (90 días) |
-| **Estado** | Abierto |
+| **Estado** | Abierto, en remediación avanzada |
 
 ### APP-2026-014 · CORS de producción acepta orígenes `localhost` con credenciales
 
@@ -478,7 +510,8 @@ los plazos de abajo siguen corriendo: nada de lo que se haga se pierde en una mu
 | **Riesgo** | Bajo, y conservador por diseño: la aproximación **retiene de más**, nunca de menos, porque el contador arranca al detectar la ausencia y no antes. El coste no es de seguridad sino de precisión: no se puede responder "¿cuándo dejó de ser cliente esta compañía?" con un dato, solo con "la dejamos de ver tal día". Afecta a cualquier otra retención por cliente que se defina más adelante |
 | **Responsable** | Devitrak |
 | **Plan** | Dar de alta la baja de cliente como un hecho con fecha (un `offboardedAt` en `Company`, escrito por el flujo que dé de baja a un cliente, que hoy tampoco existe como tal) y que el job cuente desde ahí. Con eso, `platform_audit_retention` sobra y se retira. Mientras tanto el job se queda en `warn`: calcula y registra lo que borraría, y no borra |
-| **Hitos** | 2026-12-15: decidir si la baja de cliente se modela ahora o al construir DC3. 2027-02-15: contar desde la fecha real y retirar la tabla auxiliar |
+| **Hitos** | ~~2026-12-15: decidir si la baja de cliente se modela ahora o al construir DC3~~ (decidido el 2026-11-27: se modela ahora). 2027-02-15: contar desde la fecha real y retirar la tabla auxiliar |
+| **Avance 2026-11-27** | `Company` ya tiene `offboardedAt`, `offboardedReason` y `offboardedBy` (`4d5f6b2`). Un solo campo en vez de una bandera aparte: una compañía está activa si y solo si `offboardedAt` es `null`, así que no puede haber un `active: true` discrepando con una fecha de baja. **Está en `release/observabilidad` y no en `main`**, así que hasta que se mergee y se despliegue el job sigue contando desde el día en que observa la ausencia |
 | **Fecha programada** | 2027-02-15 (90 días) |
 | **Estado** | Abierto |
 
