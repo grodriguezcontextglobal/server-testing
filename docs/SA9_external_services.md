@@ -35,21 +35,29 @@ Two more outbound paths that need resolving before this finding can close:
 
 ---
 
-## 2. Twilio: credentials for a service that is not reachable
+## 2. Twilio: removed, 2026-11-30
 
-`controller/twilio.js` and `routes/twilio.js` exist and the controller reads
-`TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. But `scripts/extract-api-payloads.js:90`
-lists `routes/twilio.js` under `UNMOUNTED` — **the route is never mounted, so the code
-is unreachable**.
+`controller/twilio.js` and `routes/twilio.js` read `TWILIO_ACCOUNT_SID` and
+`TWILIO_AUTH_TOKEN`, but the route was never mounted in `index.js`, and `twilio` is not
+even a dependency in `package.json` — the `require("twilio")` on line 5 of the
+controller would have thrown on load. It was **a live credential pair in the production
+environment for a path nobody can call and nobody is watching**. If those keys leaked,
+no alert would fire, because there is no legitimate traffic to compare against.
 
-That is worse than an undocumented service: it is a **live credential pair in the
-production environment for a path nobody can call and nobody is watching**. If those
-keys leak, no alert fires because no legitimate traffic exists to compare against.
+**Decision: removed**, rather than brought into scope. Both files are deleted, the four
+`TWILIO_*` entries are out of `.env.example`, and `routes/twilio.js` is out of the two
+`UNMOUNTED` lists that carried it (`scripts/extract-api-payloads.js` and
+`test/fedrampA2RouteIdentity.test.js`). No new POA&M finding: there is nothing left to
+track. If WhatsApp or SMS comes back, it comes back with the rest of its control story.
 
-Recommended: delete the controller, the route and both environment variables, and
-revoke the credentials at Twilio. If WhatsApp/SMS is a planned feature, it comes back
-with the rest of its control story. Suggest a new finding, **APP-2026-016**, Low, 90
-days — it is not an exposure today, it is an unmanaged key.
+**Two steps are not in this repository and stay open until someone does them on the
+production host:**
+
+1. Remove `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_TEST_ACCOUNT_SID` and
+   `TWILIO_TEST_AUTH_TOKEN` from the `.env` on DEVITRACKDB.
+2. **Revoke the credentials in the Twilio console.** Deleting the code does not
+   invalidate a key — until this is done, the key is still live, just no longer written
+   down here.
 
 ---
 
@@ -166,7 +174,7 @@ with a real consequence:
 | # | Action | Owner | By |
 |---|---|---|---|
 | 1 | Identify where `INVENTORY_IMPORT_WEBHOOK_URL` points. If external, it joins this table | Devitrak | 2026-11-27 |
-| 2 | Decide on Twilio: remove the code and revoke the keys, or bring it into scope | Devitrak | 2026-11-30 |
+| 2 | ~~Decide on Twilio~~ **Done 2026-11-30: code removed (§2).** Revoking the keys and cleaning the production `.env` is still pending | Devitrak | 2026-11-30 |
 | 3 | ~~Add Cloudflare and the Teams webhook to APP-2026-001's weakness statement~~ **Done 2026-11-25**: the finding now reads nine services | Devitrak | 2026-11-26 |
 | 4 | ~~Fill §5 from each provider's published page~~ **Done 2026-11-30 (§5).** One of nine is covered; the other eight need the decision in §5.1 | Devitrak | 2026-11-30 |
 | 5 | ~~Record why `login.microsoftonline.com` is an accepted CORS origin, or remove it~~ **Done 2026-11-26**: removed (`f5260b9`, APP-2026-014) | Devitrak | 2026-11-30 |

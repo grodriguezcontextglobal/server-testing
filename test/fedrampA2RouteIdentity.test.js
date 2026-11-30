@@ -81,7 +81,7 @@ const IDENTITY = new Set([
 ]);
 
 // Archivos de rutas que index.js no monta: no son superficie de ataque hoy.
-const UNMOUNTED = ['routes/cloudinary.js', 'routes/twilio.js', 'mysql/routes/location_manager.js'];
+const UNMOUNTED = ['routes/cloudinary.js', 'mysql/routes/location_manager.js'];
 
 // public  = anónima por diseño (login, alta, monitoreo) o protegida por un
 //           secreto en el propio enlace que el controlador valida.
