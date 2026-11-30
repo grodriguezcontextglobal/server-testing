@@ -863,7 +863,6 @@ const createStaffMemberVerification = async (req, res) => {
       date,
       assigner_staff_member_id,
     } = req.body;
-    logger.error(req.body);
     const new_contract_verification = new Verification({
       date,
       company_id,
@@ -902,7 +901,6 @@ const createConsumerVerification = async (req, res) => {
       date,
       assigner_staff_member_id,
     } = req.body;
-    logger.error(req.body);
     const new_contract_verification = new VerificationConsumersLeaseContracts({
       date,
       company_id,
@@ -942,7 +940,6 @@ const createMemberVerification = async (req, res) => {
       date,
       assigner_staff_member_id,
     } = req.body;
-    logger.error(req.body);
     const new_contract_verification = new VerificationMemberLeaseContracts({
       date,
       company_id,
@@ -992,7 +989,17 @@ const staffMemberVerificationSignedDocumentForAssignmentDevices = async (
 
     if (verificationID) {
       const contract = await Verification.findById(verificationID).lean();
-      if (!contract || contract.length === 0) return;
+      // 404 y no un `return` pelado: sin respuesta la petición se quedaba
+      // viva hasta el res.setTimeout(30000) de index.js, o sea treinta
+      // segundos en blanco y un 408 que no dice qué falló. `contract` es un
+      // documento de findById().lean(), nunca un array, así que el
+      // `.length === 0` no comprobaba nada.
+      if (!contract) {
+        return res.status(404).json({
+          ok: false,
+          msg: "Verification not found",
+        });
+      }
       if (
         Array.isArray(contract.contract_list) &&
         contract.contract_list.some((item) => item.signature === false)
@@ -1128,7 +1135,17 @@ const consumerMemberVerificationSignedDocumentForAssignmentDevices = async (
       const contract = await VerificationConsumersLeaseContracts.findById(
         verificationID
       ).lean();
-      if (!contract || contract.length === 0) return;
+      // 404 y no un `return` pelado: sin respuesta la petición se quedaba
+      // viva hasta el res.setTimeout(30000) de index.js, o sea treinta
+      // segundos en blanco y un 408 que no dice qué falló. `contract` es un
+      // documento de findById().lean(), nunca un array, así que el
+      // `.length === 0` no comprobaba nada.
+      if (!contract) {
+        return res.status(404).json({
+          ok: false,
+          msg: "Verification not found",
+        });
+      }
       if (
         Array.isArray(contract.contract_list) &&
         contract.contract_list.some((item) => item.signature === false)
@@ -1265,7 +1282,17 @@ const memberVerificationSignedDocumentForAssignmentDevices = async (
       const contract = await VerificationMemberLeaseContracts.findById(
         verificationID
       ).lean();
-      if (!contract || contract.length === 0) return;
+      // 404 y no un `return` pelado: sin respuesta la petición se quedaba
+      // viva hasta el res.setTimeout(30000) de index.js, o sea treinta
+      // segundos en blanco y un 408 que no dice qué falló. `contract` es un
+      // documento de findById().lean(), nunca un array, así que el
+      // `.length === 0` no comprobaba nada.
+      if (!contract) {
+        return res.status(404).json({
+          ok: false,
+          msg: "Verification not found",
+        });
+      }
       if (
         Array.isArray(contract.contract_list) &&
         contract.contract_list.some((item) => item.signature === false)
