@@ -104,10 +104,12 @@ Cinco días, medidos contra `origin/main` en `04d0e45` (2026-11-26) y
 | APP-2026-008 | 17 de 28 ajustes fuera de la línea base | 19 de 30 en DEVITRACKDB y 21 de 30 en DEVITRACKAPP, como ya decía su propia ficha |
 | APP-2026-002 | Hito del 2026-11-30: ventana medida tras el despliegue | **Incumplido.** La rotación está corregida en `main`, pero sin desplegar, así que no hay nada que medir |
 
-**Dos hitos del 2026-11-30 se incumplen hoy**, y conviene que figure: el de
-APP-2026-002, por el despliegue pendiente, y el del alto **APP-2026-001**, cuyo
-inventario está hecho pero cuya tabla de estado por proveedor sigue vacía. Quedan 16
-días para su fecha programada.
+**Un hito del 2026-11-30 se incumple**, el de APP-2026-002, por el despliegue
+pendiente. El del alto **APP-2026-001** se cumplió el mismo día, ya entrada la tarde: la
+tabla de estado por proveedor está rellena con los nueve servicios. Lo que devolvió esa
+tabla es el verdadero titular de la jornada: **solo uno de los nueve está dentro de un
+perímetro autorizado que cubra la oferta que usamos**. Ver la ficha de APP-2026-001 y
+§5.1 de [`SA9_external_services.md`](SA9_external_services.md).
 
 Aviso de despliegue: el barrido de SI-11, la rotación de registros por proceso y el
 `offboardedAt` de APP-2026-016 están en git y **no en producción**. Informe completo y
@@ -286,9 +288,9 @@ los plazos de abajo siguen corriendo: nada de lo que se haga se pierde en una mu
 | **Riesgo** | **Alto**, por alcance. Si alguno no tiene autorización, no puede quedar dentro del límite del sistema sin un plan: eso puede obligar a cambiar de proveedor, lo que es trabajo de meses. Es el hallazgo con más capacidad de alterar el calendario entero |
 | **Responsable** | Devitrak |
 | **Plan** | 1) Por cada servicio, recoger su estado publicado por el propio proveedor, con enlace y fecha de consulta, y qué controles se heredan (SA-9). 2) Diagrama de flujo de datos del SSP: qué datos salen, hacia dónde, por qué puerto y con qué cifrado, desde qué proceso. 3) Para el que no tenga autorización, entrada propia en este POA&M con alternativa evaluada |
-| **Hitos** | 2026-11-30: estado de los ~~siete~~ **nueve** servicios recopilado. 2026-12-16: diagrama de flujo de datos y decisión sobre los que no cumplan |
+| **Hitos** | ~~2026-11-30: estado de los nueve servicios recopilado~~ (hecho el 2026-11-30: eran siete en el plan original, son nueve, y están los nueve; ver abajo). 2026-12-16: diagrama de flujo de datos y decisión sobre los que no cumplan |
 | **Avance 2026-11-25** | Inventario hecho y datos que salen hacia cada servicio documentados, en [`SA9_external_services.md`](SA9_external_services.md): los nueve servicios, qué sale hacia cada uno y con qué sensibilidad, las seis preguntas que hay que hacerle a cada proveedor y la tabla de estado a rellenar. **Falta lo que depende de los proveedores**, que es el hito del 2026-11-30 |
-| **Avance 2026-11-30** | **Hito incumplido.** El inventario sigue siendo lo único hecho: la tabla §5 de [`SA9_external_services.md`](SA9_external_services.md) —autorización FedRAMP/GovRAMP, SOC 2 Type II, región, enlace, fecha de consulta y controles heredados— está vacía en las nueve filas. Tampoco se han cerrado las dos acciones propias de ese documento: a dónde apunta `INVENTORY_IMPORT_WEBHOOK_URL`, que vencía el 2026-11-27, y la decisión sobre Twilio, que vencía hoy y que hoy mantiene credenciales vivas para una ruta que nunca se monta. Es trabajo documental de horas, no de días, y es el único alto que depende solo de nosotros |
+| **Avance 2026-11-30** | **Hito cumplido el mismo día.** La tabla §5 de [`SA9_external_services.md`](SA9_external_services.md) está rellena: estado FedRAMP/GovRAMP, SOC 2 Type II, región, enlace y controles heredados de los nueve servicios, cada celda leída hoy de la página publicada del proveedor. **El resultado es peor de lo que suponía el plan: solo uno de los nueve —Amazon S3, en `us-east-2`— está dentro de un perímetro autorizado que cubra la oferta que usamos.** MongoDB y Cloudflare sí tienen autorización, pero de un producto de gobierno aparte (Atlas for Government, Cloudflare for Government) que no es el que corre; Microsoft 365 comercial no tiene FedRAMP y en GovRAMP figura en estado Core, no Authorized; PlanetScale, Redis, SendGrid, Cloudinary y Stripe no tienen ninguna. El paso 3 del plan —entrada propia por cada servicio sin autorización— serían ocho entradas casi idénticas: §5.1 propone en su lugar **una sola, APP-2026-017**, con las ocho y su alternativa evaluada. Quedan cinco preguntas que no se pueden responder desde una página publicada (§5.2), el diagrama de flujo del 2026-12-16 y, todavía abierto desde el 2026-11-27, a dónde apunta `INVENTORY_IMPORT_WEBHOOK_URL` |
 | **Fecha programada** | 2026-12-16 (30 días) |
 | **Estado** | Abierto |
 
