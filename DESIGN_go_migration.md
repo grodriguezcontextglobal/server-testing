@@ -140,8 +140,9 @@ Lo más rentable de todo el plan: **no portar lo que nadie usa**.
    **30 días** en prod. Salida: tráfico real por endpoint.
 2. Borrar lo que ya sabemos que está muerto: las 7 rutas comentadas de
    `mysql/routes/stripe.js`, `routes/cloudinary.js` (no montado; el mount real es el
-   handler pelado — ver `FRONTEND_api_payload_findings.md` §B2), `routes/twilio.js` y
-   `mysql/routes/location_manager.js` (no montados).
+   handler pelado — ver `FRONTEND_api_payload_findings.md` §B2) y
+   `mysql/routes/location_manager.js` (no montados). `routes/twilio.js` y su
+   controlador ya se borraron el 2026-11-30 (SA-9, APP-2026-001).
 3. Con los 30 días de datos: los endpoints con **cero tráfico** no se portan; se
    marcan como candidatos a borrar con aviso al frontend.
 

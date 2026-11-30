@@ -19,7 +19,7 @@ Contrapartida tipada: **`docs/api-payloads.d.ts`** (interfaces + mapa `ApiEndpoi
   son inferidos.
 
 Cobertura: **454 de 508** endpoints montados tienen payload detectado.
-Routers presentes en el repo pero **no montados** en `index.js` (no existen en runtime): `routes/twilio.js`, `mysql/routes/location_manager.js`, `routes/cloudinary.js`.
+Routers presentes en el repo pero **no montados** en `index.js` (no existen en runtime): `mysql/routes/location_manager.js`, `routes/cloudinary.js`.
 
 ## `/api/admin`
 
