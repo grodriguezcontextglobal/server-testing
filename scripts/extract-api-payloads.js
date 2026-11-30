@@ -87,7 +87,7 @@ const MOUNTS = {
 };
 
 // Routers presentes en el repo pero NO montados en index.js (no existen en runtime).
-const UNMOUNTED = ['routes/twilio.js', 'mysql/routes/location_manager.js', 'routes/cloudinary.js'];
+const UNMOUNTED = ['mysql/routes/location_manager.js', 'routes/cloudinary.js'];
 
 /**
  * Endpoints que no salen de un `router.method(...)` y hay que declarar a mano.
