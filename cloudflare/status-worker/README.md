@@ -100,6 +100,104 @@ curl -X POST https://devitrak-status.<subdominio>.workers.dev/ingest \
 
 ---
 
+## Los dos orígenes del dashboard (`DVK-ADMIN-2026-002`)
+
+Además de la API, el Worker sondea los dos orígenes del dashboard:
+
+| Variable | Origen | Se publica |
+|---|---|---|
+| `ADMIN_ORIGIN` | `https://admin.devitrak.net` | No |
+| `OPS_ORIGIN` | `https://ops.devitrak.net` | No |
+
+**Por qué lo hace este Worker y no un check del propio dashboard.** El
+2026-11-23 los dos orígenes devolvieron `500` en frío mientras su *service
+worker* seguía sirviendo la aplicación desde la precaché: todo el que tenía la
+pestaña abierta vio una aplicación que funcionaba. Una comprobación hecha
+**desde un navegador no podía ver esa caída**. Esta sale de un servidor, sin
+caché y sin service worker, que es el punto entero.
+
+La otra mitad es la cadencia. El equipo del dashboard midió que GitHub Actions
+honra **~1 de cada 60 ejecuciones programadas** —ocho en 3,4 días con un cron de
+cada 10 minutos—, así que un check suyo en Actions habría corrido tres veces al
+día prometiendo una ventana de veinte minutos. Este Worker corre **cada minuto**.
+
+### Lo que esto NO es
+
+`admin`, `ops` y `db` resuelven los **tres a `108.18.55.2`** y los sirve el mismo
+`openresty` (medido el 2026-12-01). **No son tres caminos independientes:** un
+fallo del proxy se los lleva a la vez, y entonces estas dos filas no dicen nada
+que no dijera ya el sondeo de `/health`.
+
+Lo que **sí** añaden es el fallo de la *aplicación* —el `500` en frío del
+2026-11-23— que `/health` de la API no ve, porque no es la misma aplicación.
+Conviene tenerlo escrito: si mañana el dashboard se mueve a un CDN propio, estas
+dos filas pasan a cubrir bastante más de lo que cubren hoy.
+
+### Se vigilan, pero no se publican
+
+Llevan `publish: false` en `COMPONENTS`. Entran en el sondeo, en el historial y
+en el aviso a Teams, y **no aparecen** en la página pública ni en
+`/api/status.json`, ni cuentan para el titular que calcula `overallOf`.
+
+Vigilar algo y publicarlo son dos decisiones distintas. Publicar «Admin
+dashboard» cambia lo que ve un cliente y es una decisión aparte — razonable, por
+cierto: hoy un cliente que no puede abrir el dashboard lee «All systems
+operational». Pero se toma a propósito, no de rebote al añadir un sondeo.
+
+### Una variable que falta apaga el sondeo en silencio
+
+Un componente sin su variable de origen **se salta**, y es deliberado:
+`fetch("undefined/")` lanza, el fallo se guardaría como `down` y a los dos
+minutos el canal recibiría la caída de algo que nadie llegó a configurar.
+
+La contrapartida es que **borrar una línea de `wrangler.toml` no rompe nada
+visible: simplemente se deja de vigilar.** Por eso `test/statusWorker.test.js`
+comprueba que las dos variables siguen ahí.
+
+### Evidencia de cierre
+
+Lo que cierra el hallazgo no es un merge en este repositorio, sino dos cosas que
+se sacan del propio Worker:
+
+**1. La cadencia real.** Cada ronda deja una fila en `checks`, así que el
+historial *es* la prueba:
+
+```bash
+wrangler d1 execute devitrak-status --remote --command \
+  "SELECT component, COUNT(*) AS rondas, MIN(at), MAX(at)
+     FROM checks WHERE component IN ('admin_dashboard','ops_console')
+      AND at >= date('now','-1 day') GROUP BY component"
+```
+
+Con el cron de cada minuto son ~1.440 por componente y día. El agregado
+`daily_uptime` lleva la misma cuenta por día, ya resumida.
+
+**2. Un simulacro que enseñe cada paso.** Apuntar `ADMIN_ORIGIN` a una URL que
+devuelva `500`, desplegar, y seguir las dos rondas en vivo:
+
+```bash
+wrangler tail                       # dejarlo abierto
+# ronda 1 → failures=1, NO se publica ni se avisa
+# ronda 2 → status=down, fila en `events`, tarjeta en Teams
+```
+
+Y restaurar la variable: la recuperación es inmediata, un solo sondeo bueno
+basta. **Ojo:** mientras dure el simulacro el aviso es real y llega al canal de
+verdad; avisar antes a quien lo lea.
+
+Lo que el Worker **no** puede hacer es un *replay* contra el 2026-11-23: no
+guarda respuestas, guarda estados, y aquel día no estaba vigilando estos dos
+orígenes. Lo que sí se puede afirmar, y está en los tests, es que un `500` en
+`/` se traduce a `down` tras dos rondas y que eso dispara la tarjeta de Teams.
+
+### Lo que sigue siendo del dashboard
+
+`deploy-check.yml` **se queda**. Contesta «¿produce lo que publicamos?», que es
+otra pregunta, y este Worker no debe contestarla: aquí no se sabe qué commit
+debería estar sirviéndose.
+
+---
+
 ## Desplegar
 
 ```bash
@@ -121,9 +219,20 @@ wrangler secret put TEAMS_WEBHOOK_URL
 wrangler deploy
 ```
 
+Los orígenes vigilados (`TARGET_ORIGIN`, `ADMIN_ORIGIN`, `OPS_ORIGIN`) van en
+`[vars]` de `wrangler.toml`, no como secretos: son URLs públicas.
+
 Al terminar responde en `https://devitrak-status.<subdominio>.workers.dev`.
 Para el dominio propio (`status.devitrak.net`), añadir una ruta al Worker desde
 el panel de Cloudflare; **no hace falta tocar nada del servidor**.
+
+> **Pero sí del dashboard, y ahí sí muerde.** Esa URL está escrita a mano en
+> cuatro sitios de `testing-admin-dashboard`: `src/hooks/useServiceStatus.js`
+> (el `fetch` y `STATUS_PAGE_URL`), `src/config/securityHeaders.js` y su test.
+> La de `securityHeaders.js` entra en la **CSP**: si la URL cambia y la CSP no,
+> el navegador bloquea la petición y la página de estado se queda muda **sin
+> error visible**, solo una violación en consola. Cambiar las dos a la vez, o
+> mejor, que el dashboard lea el origen de una variable de entorno.
 
 ### Comprobar
 
