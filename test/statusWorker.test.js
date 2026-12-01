@@ -14,6 +14,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const load = () => import('../cloudflare/status-worker/src/index.js');
 
@@ -152,7 +154,90 @@ test('background_jobs existe como componente publicado y se alimenta por push', 
   const jobs = COMPONENTS.find((c) => c.key === 'background_jobs');
   assert.strictEqual(jobs.source, 'push');
   assert.ok(!CHECKS.some((c) => c.key === 'background_jobs'), 'no se sondea desde fuera');
-  assert.strictEqual(CHECKS.length, 2);
+  assert.strictEqual(CHECKS.length, 4, 'la API (health + ready) y los dos origenes del dashboard');
+});
+
+/* ---------------------------------------------------------------- *
+ * Los dos origenes del dashboard (DVK-ADMIN-2026-002)
+ *
+ * El requisito del equipo del dashboard, literal: los dos origenes vigilados,
+ * incondicionalmente, desde un servidor y no desde un navegador, con dos
+ * fallos seguidos antes de alarmar y con la alarma llegando a una persona.
+ * Lo que se prueba aqui es lo que un cambio futuro puede romper en silencio.
+ * ---------------------------------------------------------------- */
+
+test('los dos origenes del dashboard se vigilan', async () => {
+  const { CHECKS } = await load();
+
+  const admin = CHECKS.find((c) => c.key === 'admin_dashboard');
+  const ops = CHECKS.find((c) => c.key === 'ops_console');
+
+  assert.ok(admin, 'admin.devitrak.net dejo de vigilarse');
+  assert.ok(ops, 'ops.devitrak.net dejo de vigilarse');
+  assert.strictEqual(admin.originVar, 'ADMIN_ORIGIN');
+  assert.strictEqual(ops.originVar, 'OPS_ORIGIN');
+});
+
+test('vigilar no es publicar: el dashboard no sale en la pagina publica', async () => {
+  const { PUBLISHED } = await load();
+
+  const expuestos = PUBLISHED.map((c) => c.key);
+
+  assert.ok(!expuestos.includes('admin_dashboard'), 'publicarlo cambia lo que ve un cliente, y es otra decision');
+  assert.ok(!expuestos.includes('ops_console'), 'la consola interna no se anuncia a los clientes');
+  assert.deepStrictEqual(expuestos, ['application', 'core_services', 'background_jobs']);
+});
+
+test('todo sondeo declara DE QUE origen es', async () => {
+  const { CHECKS } = await load();
+
+  // Sin `originVar` el Worker cae a TARGET_ORIGIN, o sea sondearia la API
+  // creyendo que vigila el dashboard: verde permanente sobre lo que no mira.
+  for (const check of CHECKS) {
+    assert.ok(check.originVar, check.key + ' no dice su origen y acabaria sondeando la API');
+  }
+});
+
+test('un 500 del dashboard es caida; un 200 no', async () => {
+  const { CHECKS } = await load();
+  const admin = CHECKS.find((c) => c.key === 'admin_dashboard');
+
+  assert.strictEqual(admin.evaluate({ ok: false, status: 500 }, null), 'down', 'el 500 en frio del 2026-11-23');
+  assert.strictEqual(admin.evaluate({ ok: true, status: 200 }, null), 'operational');
+});
+
+test('el dashboard pasa por el mismo freno: dos fallos seguidos antes de alarmar', async () => {
+  const { nextState, FAILURES_BEFORE_DOWN } = await load();
+
+  assert.strictEqual(FAILURES_BEFORE_DOWN, 2);
+
+  const uno = nextState({ status: 'operational', failures: 0 }, 'down');
+  assert.strictEqual(uno.changed, false, 'un 500 suelto no despierta a nadie');
+
+  const dos = nextState({ status: uno.status, failures: uno.failures }, 'down');
+  assert.strictEqual(dos.changed, true, 'el segundo si, y es el que llega a Teams');
+});
+
+test('el sondeo pide sin cache, o un CDN daria verde sobre un origen roto', async () => {
+  const fuente = fs.readFileSync(
+    path.resolve(__dirname, '../cloudflare/status-worker/src/index.js'),
+    'utf8'
+  );
+
+  assert.match(fuente, /"cache-control":\s*"no-cache"/, 'el sondeo volveria a aceptar una copia guardada');
+});
+
+test('wrangler.toml declara los dos origenes, o el sondeo se apaga en silencio', async () => {
+  // Un componente sin su variable se SALTA a proposito (para no alarmar por
+  // algo sin configurar), asi que borrar una linea de wrangler.toml no rompe
+  // nada visible: simplemente se deja de vigilar. Esto lo convierte en ruido.
+  const toml = fs.readFileSync(
+    path.resolve(__dirname, '../cloudflare/status-worker/wrangler.toml'),
+    'utf8'
+  );
+
+  assert.match(toml, /^ADMIN_ORIGIN\s*=\s*"https:\/\/admin\.devitrak\.net"$/m);
+  assert.match(toml, /^OPS_ORIGIN\s*=\s*"https:\/\/ops\.devitrak\.net"$/m);
 });
 
 test('lo empujado NO caduca: un sistema sano puede pasar semanas sin decir nada', async () => {

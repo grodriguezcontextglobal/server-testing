@@ -8,14 +8,26 @@ compatibility_date = "2026-09-23"
 # cuenta y falla antes de empezar.
 account_id = "be7a2067c263394367833649bbb0be4a"
 
-# Cada minuto. Es el mínimo que admite Cloudflare y, con dos componentes, son
-# ~2.880 escrituras al día en D1: muy por debajo del plan gratuito.
+# Cada minuto. Es el mínimo que admite Cloudflare y, con CUATRO sondeos, son
+# ~5.760 escrituras al día en D1: sigue muy por debajo del plan gratuito
+# (100.000/día). La cuenta cambió al añadir los dos orígenes del dashboard.
 [triggers]
 crons = ["* * * * *"]
 
 [vars]
 # El origen que se vigila. No es secreto: es la URL pública del servicio.
 TARGET_ORIGIN = "https://db.devitrak.net"
+
+# Los dos orígenes del dashboard (DVK-ADMIN-2026-002). Se vigilan y avisan por
+# Teams, pero NO salen en la página pública: su `publish: false` está en
+# COMPONENTS, no aquí.
+#
+# BORRAR UNA DE ESTAS DOS LÍNEAS APAGA SU SONDEO EN SILENCIO — el Worker salta
+# el componente sin variable a propósito, para no anunciar la caída de algo que
+# nadie configuró. Es la forma deliberada de desactivarlo, y también la forma
+# de perderlo sin enterarse.
+ADMIN_ORIGIN = "https://admin.devitrak.net"
+OPS_ORIGIN = "https://ops.devitrak.net"
 
 # Quién puede empotrar `/` y `/embed` en un iframe. `/admin` va siempre a
 # 'none', pase lo que pase aquí: es la única página con un campo de token.
