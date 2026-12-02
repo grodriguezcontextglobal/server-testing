@@ -235,16 +235,11 @@ const getDocumentDownloadUrl = async (req, res) => {
       });
     }
 
-    // Clean up the document URL (remove extra spaces and backticks)
-    const cleanUrl = document.document_url.trim().replace(/`/g, "");
-
-    // Extract the key from the clean URL
-    const key = decodeURIComponent(
-      cleanUrl.split("/devitrak.documents.admin.dashboard/").pop()
-    );
-
-    // Generate temporary download URL
-    const downloadUrl = await getTemporaryDownloadUrl(key);
+    // El nombre del bucket ESTABA ESCRITO A MANO aquí, en un `split` cuyo
+    // separador solo aparece en URLs de estilo path: con una virtual-hosted
+    // devolvía la URL entera sin tocar y acababa en el mismo sitio roto.
+    // `getTemporaryDownloadUrl` ya interpreta clave y URL por igual.
+    const downloadUrl = await getTemporaryDownloadUrl(document.document_url);
 
     res.json({
       ok: true,

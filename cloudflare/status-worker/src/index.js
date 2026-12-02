@@ -48,6 +48,7 @@ const COMPONENTS = [
     // Las etiquetas y descripciones son TEXTO DE CARA AL CLIENTE, así que van en
     // inglés aunque los comentarios de este repositorio estén en español.
     description: "The service responds over the public internet",
+    originVar: "TARGET_ORIGIN",
     path: "/health",
     evaluate: (response) => (response.ok ? "operational" : "down"),
   },
@@ -56,6 +57,7 @@ const COMPONENTS = [
     label: "Core services",
     source: "probe",
     description: "Database and supporting services",
+    originVar: "TARGET_ORIGIN",
     path: "/ready",
     // `/ready` devuelve 503 solo si cae una dependencia CRÍTICA (MySQL o Mongo);
     // Redis y el worker de Go degradan manteniendo el 200. Se respeta esa
@@ -72,10 +74,69 @@ const COMPONENTS = [
     source: "push",
     description: "Emails, exports and bulk operations",
   },
+
+  /* --------------------------------------------------------------- *
+   * Los dos orígenes del dashboard (DVK-ADMIN-2026-002)
+   *
+   * POR QUÉ LOS VIGILA ESTE WORKER Y NO UN CHECK DEL PROPIO DASHBOARD: el
+   * 2026-11-23 los dos devolvieron 500 en frío mientras su service worker
+   * seguía sirviendo la aplicación desde la precaché, así que todo el que
+   * tenía la pestaña abierta vio una aplicación que funcionaba. Una
+   * comprobación hecha desde un navegador NO PODÍA VER esa caída. Esta sale de
+   * un servidor, sin caché y sin service worker, que es el punto entero.
+   *
+   * La otra mitad del argumento es la cadencia: GitHub Actions honra ~1 de
+   * cada 60 ejecuciones programadas (medido por ellos: ocho en 3,4 días con un
+   * cron de cada 10 minutos). Este Worker corre cada minuto.
+   *
+   * `publish: false`: se vigilan y se avisa por Teams, pero NO salen en la
+   * página pública. Publicarlos cambia lo que ve un cliente, y esa es otra
+   * decisión — no se toma de rebote al añadir un sondeo.
+   *
+   * LO QUE ESTO NO ES, medido el 2026-12-01: `admin`, `ops` y `db` resuelven
+   * los TRES a 108.18.55.2 y los sirve el mismo openresty. No son tres caminos
+   * independientes: un fallo del proxy se los lleva a la vez, y entonces estas
+   * dos filas no dicen nada que no dijera ya `/health`. Lo que SÍ añaden es el
+   * fallo de la APLICACIÓN —el 500 en frío del 11-23— que `/health` de la API
+   * no ve, porque no es la misma aplicación.
+   * --------------------------------------------------------------- */
+  {
+    key: "admin_dashboard",
+    label: "Admin dashboard",
+    source: "probe",
+    publish: false,
+    description: "Admin web application (internal watch)",
+    originVar: "ADMIN_ORIGIN",
+    path: "/",
+    evaluate: (response) => (response.ok ? "operational" : "down"),
+  },
+  {
+    key: "ops_console",
+    label: "Ops console",
+    source: "probe",
+    publish: false,
+    description: "Operations console (internal watch)",
+    originVar: "OPS_ORIGIN",
+    // `/` contesta 302 hacia `/platform` (medido 2026-12-01) y `fetch` sigue la
+    // redirección, así que lo que se evalúa es el estado del DESTINO. No
+    // cambiar esto por un "exigir 200 en el primer salto": dejaría el sondeo
+    // en rojo permanente sin que nada esté fallando.
+    path: "/",
+    evaluate: (response) => (response.ok ? "operational" : "down"),
+  },
 ];
 
 /** Los que este Worker sondea por su cuenta. */
 const CHECKS = COMPONENTS.filter((component) => component.source === "probe");
+
+/**
+ * Los que salen en la página pública.
+ *
+ * Vigilar algo y publicarlo son dos decisiones distintas, y hasta ahora
+ * coincidían por accidente: todo lo que se medía se enseñaba. `publish: false`
+ * permite lo primero sin lo segundo, que es lo que pide una consola interna.
+ */
+const PUBLISHED = COMPONENTS.filter((component) => component.publish !== false);
 
 /* ------------------------------------------------------------------ *
  * Lo que Kuma cuenta desde dentro
@@ -161,7 +222,14 @@ const probe = async (origin, check) => {
   try {
     const response = await fetch(`${origin}${check.path}`, {
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-      headers: { "user-agent": "devitrak-status-worker" },
+      headers: {
+        "user-agent": "devitrak-status-worker",
+        // `cf.cacheTtl: 0` desactiva la caché de Cloudflare, no la de un CDN
+        // ajeno delante del origen. Sin esta cabecera, ese CDN puede contestar
+        // con una copia guardada y el sondeo daría verde sobre un origen que
+        // está devolviendo 500 — exactamente el fallo que esto vigila.
+        "cache-control": "no-cache",
+      },
       cf: { cacheTtl: 0 },
     });
 
@@ -288,10 +356,16 @@ const notifyTeams = async (env, { label, status, previous, detail }) => {
  * ------------------------------------------------------------------ */
 
 const runChecks = async (env) => {
-  const origin = env.TARGET_ORIGIN;
   const at = new Date().toISOString();
 
   for (const check of CHECKS) {
+    // Cada sondeo trae su propia variable de origen. Si falta, se SALTA, y eso
+    // no es cortesía: `fetch("undefined/")` lanza, el fallo se guardaría como
+    // "down" y a los dos minutos el canal recibiría la caída de algo que nadie
+    // llegó a configurar.
+    const origin = env[check.originVar || "TARGET_ORIGIN"];
+    if (!origin) continue;
+
     const observed = await probe(origin, check);
 
     const previous = await env.DB.prepare(
@@ -424,7 +498,10 @@ const buildSnapshot = async (env) => {
     .all();
   const uptimeBy = new Map((uptime.results || []).map((row) => [row.component, row.pct]));
 
-  const components = COMPONENTS.map((check) => {
+  // Solo lo PUBLICABLE. Un componente con `publish: false` se vigila y avisa
+  // por Teams, pero no existe para quien mira la página: ni en la lista, ni en
+  // el titular que calcula `overallOf`.
+  const components = PUBLISHED.map((check) => {
     const state = byComponent.get(check.key);
     const status = publishedStatus(state, Date.now(), { source: check.source });
     return {
@@ -979,6 +1056,7 @@ export {
   nextState,
   CHECKS,
   COMPONENTS,
+  PUBLISHED,
   FAILURES_BEFORE_DOWN,
   publishedStatus,
   overallOf,
