@@ -225,6 +225,24 @@ register(
   })
 );
 
+const { createPlatformExportHandler } = require("./platformExport");
+const { uploadPlatformExportToS3 } = require("../../helpers/s3Upload");
+
+// Export CSV del console de plataforma. A diferencia de inventory:export, el
+// resultado NO lleva URL prefirmada: deja { bucket, key } y la descarga va por
+// GET /api/platform/exports/:jobId/file, autenticada, porque el fichero cruza
+// compañias (ver controller/platformExport.js).
+register(
+  "platform:export",
+  createPlatformExportHandler({
+    query: (sql, params) => require("../../mysql/database/config")().query(sql, params),
+    Transaction: require("../../models/Transaction"),
+    Event: require("../../models/Event"),
+    StaffActivityLog: require("../../models/StaffActivityLog"),
+    uploadExport: uploadPlatformExportToS3,
+  })
+);
+
 const { createInventoryImportHandler } = require("./inventoryImportSpreadsheet");
 const { processLocation } = require("../../mysql/controllers/location");
 const { processSubLocationPath } = require("../../mysql/controllers/sub_location");

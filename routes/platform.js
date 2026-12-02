@@ -47,6 +47,10 @@ const {
   platformCompanySubscription,
   platformCompanyMerchant,
 } = require("../controller/platform");
+const {
+ postPlatformExport,
+ getPlatformExportFile,
+} = require("../controller/platformExport");
 
 const router = Router();
 
@@ -103,5 +107,18 @@ router.get("/companies/:id/merchant", platformCompanyMerchant());
 // `conditions.devicesOverdue.active: false` dice algo muy distinto de una
 // lista vacia a secas, y es el console quien decide como pintarlo.
 router.get("/attention", platformAttention());
+
+// Export CSV de las cuatro listas. Hereda la cadena entera por router.use, de
+// modo que la DESCARGA pasa la misma puerta que paso el export y deja su
+// propia fila en auditPlatformAccess.
+//
+// El fichero NO se sirve por URL prefirmada: cruza compañias, y un enlace
+// seria alcanzable desde una sesion que nunca paso el gate. Ver
+// controller/platformExport.js.
+//
+// El polling sigue siendo GET /api/jobs/owned/:jobId, que ya vale para un
+// operador: compara context.uid === req.uid y nada mas.
+router.post("/exports", postPlatformExport);
+router.get("/exports/:jobId/file", getPlatformExportFile);
 
 module.exports = router;
