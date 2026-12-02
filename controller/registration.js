@@ -158,7 +158,7 @@ const registerNewUserAndCompany = async (request, response) => {
     if (!user?.email || !user?.password || !user?.name || !user?.lastName) {
       return response.status(400).json({
         ok: false,
-        msg: "user.name, user.lastName, user.email y user.password son requeridos.",
+        msg: "user.name, user.lastName, user.email and user.password are required.",
       });
     }
     if (!isAcceptablePassword(user.password)) {
@@ -167,7 +167,7 @@ const registerNewUserAndCompany = async (request, response) => {
     if (!company?.company_name || !company?.website) {
       return response.status(400).json({
         ok: false,
-        msg: "company.company_name y company.website son requeridos.",
+        msg: "company.company_name and company.website are required.",
       });
     }
 
@@ -180,13 +180,13 @@ const registerNewUserAndCompany = async (request, response) => {
     if (existingUser) {
       return response.status(400).json({
         ok: false,
-        msg: `${user.email} ya está registrado. Usa el flujo de usuario existente para agregar una empresa.`,
+        msg: `${user.email} is already registered. Use the existing-user flow to add a company.`,
       });
     }
     if (existingCompany) {
       return response.status(400).json({
         ok: false,
-        msg: `Ya existe una empresa con el nombre "${company.company_name}".`,
+        msg: `A company named "${company.company_name}" already exists.`,
       });
     }
 
@@ -309,7 +309,7 @@ const registerNewUserAndCompany = async (request, response) => {
       error: error.message,
       stack: error.stack,
     });
-    return respondError(request, response, error, { msg: "El registro falló. Por favor contacta soporte." });
+    return respondError(request, response, error, { msg: "Registration failed. Please contact support." });
   }
 };
 
@@ -322,7 +322,7 @@ const registerExistingUserNewCompany = async (request, response) => {
   const userId = userBody?.userId;
 
   if (!userId) {
-    return response.status(400).json({ ok: false, msg: "user.userId es requerido." });
+    return response.status(400).json({ ok: false, msg: "user.userId is required." });
   }
 
   // uid y sqlStaffId también pueden llegar por JWT si el cliente lo envía
@@ -333,14 +333,14 @@ const registerExistingUserNewCompany = async (request, response) => {
     if (!company?.company_name || !company?.website) {
       return response.status(400).json({
         ok: false,
-        msg: "company.company_name y company.website son requeridos.",
+        msg: "company.company_name and company.website are required.",
       });
     }
 
     // --- Obtener usuario existente ---
     const adminUser = await AdminUser.findById(uid);
     if (!adminUser) {
-      return response.status(404).json({ ok: false, msg: "Usuario no encontrado." });
+      return response.status(404).json({ ok: false, msg: "User not found." });
     }
 
     // --- Verificar unicidad del nombre de empresa ---
@@ -348,7 +348,7 @@ const registerExistingUserNewCompany = async (request, response) => {
     if (existingCompany) {
       return response.status(400).json({
         ok: false,
-        msg: `Ya existe una empresa con el nombre "${company.company_name}".`,
+        msg: `A company named "${company.company_name}" already exists.`,
       });
     }
 
@@ -440,7 +440,7 @@ const registerExistingUserNewCompany = async (request, response) => {
       error: error.message,
       stack: error.stack,
     });
-    return respondError(request, response, error, { msg: "El registro de empresa falló. Por favor contacta soporte." });
+    return respondError(request, response, error, { msg: "Company registration failed. Please contact support." });
   }
 };
 
@@ -548,7 +548,7 @@ const acceptInvitation = async (request, response) => {
     if (!companyDoc) {
       return response.status(404).json({
         ok: false,
-        msg: "La empresa de la invitación no existe.",
+        msg: "The company for this invitation no longer exists.",
       });
     }
 
@@ -560,7 +560,7 @@ const acceptInvitation = async (request, response) => {
     if (empIndex < 0) {
       return response.status(404).json({
         ok: false,
-        msg: `No hay una invitación pendiente para ${email} en "${companyDoc.company_name}".`,
+        msg: `There is no pending invitation for ${email} in "${companyDoc.company_name}".`,
       });
     }
     // Un solo uso: aceptada una vez, el enlace ya no sirve.
@@ -629,7 +629,7 @@ const acceptInvitation = async (request, response) => {
       if (!user.password) {
         return response.status(400).json({
           ok: false,
-          msg: "user.password es requerido para usuarios nuevos.",
+          msg: "user.password is required for new users.",
         });
       }
       if (!isAcceptablePassword(user.password)) {
@@ -722,7 +722,7 @@ const acceptInvitation = async (request, response) => {
     });
   } catch (error) {
     logger.error("acceptInvitation error", { error: error.message, stack: error.stack });
-    return respondError(request, response, error, { msg: "La aceptación de la invitación falló." });
+    return respondError(request, response, error, { msg: "Accepting the invitation failed." });
   } finally {
     if (planReservation) await planReservation.release();
   }
