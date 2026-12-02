@@ -277,6 +277,74 @@ const readListQuery = (query = {}) => ({
   search: String(query.search || '').trim(),
 });
 
+/**
+ * CONSTRUCTORES DE FILTRO — uno por recurso de lista.
+ *
+ * Viven aqui, con nombre y exportados, porque los usan DOS caminos: la
+ * pantalla (GET paginado) y el export (job que recorre el conjunto entero).
+ * Si cada uno armara su propio WHERE, un cambio en uno dejaria al otro
+ * exportando un conjunto distinto del que el operador ve en pantalla, y
+ * nadie lo notaria hasta comparar fila a fila.
+ *
+ * Devuelven SOLO el filtro. La paginacion y el orden se quedan en cada
+ * llamante, porque el export no pagina y ordena por su propio cursor.
+ */
+
+/** item_inv (SQL). Devuelve la clausula y sus parametros. */
+const buildInventoryFilter = ({ query = {}, crosswalk = [] } = {}) => {
+  const { companyId, search } = readListQuery(query);
+  const where = [];
+  const params = [];
+  if (companyId) {
+    const sqlId = crosswalk.find((c) => c.id === companyId)?.sqlId ?? null;
+    // Una compañia que no cruza no tiene inventario que enseñar. `1=0` y no
+    // "sin filtro": lo segundo devolveria el inventario de TODOS.
+    if (sqlId === null) { where.push('1 = 0'); } else { where.push('i.company_id = ?'); params.push(sqlId); }
+  }
+  const status = String(query.status || '').trim();
+  if (status === 'available') where.push('i.warehouse <> 0');
+  if (status === 'assigned') where.push('i.warehouse = 0');
+  if (search) {
+    where.push('(i.serial_number LIKE ? OR i.item_group LIKE ? OR i.category_name LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+  return { where, params, status };
+};
+
+/** Transaction (Mongo). */
+const buildTransactionsFilter = ({ query = {}, crosswalk = [] } = {}) => {
+  const { companyId } = readListQuery(query);
+  const filter = {};
+  if (companyId) {
+    const name = crosswalk.find((c) => c.id === companyId)?.name;
+    filter.company = { $in: [companyId, ...(name ? [name] : [])] };
+  }
+  const type = String(query.type || '').trim();
+  if (type) filter.type = type;
+  return filter;
+};
+
+/** Event (Mongo). */
+const buildEventsFilter = ({ query = {} } = {}) => {
+  const { companyId } = readListQuery(query);
+  const filter = { type: EVENT_TYPE };
+  if (companyId) filter.company_id = companyId;
+  const status = String(query.status || query.active || '').trim();
+  if (status === 'live' || status === 'true') filter.active = true;
+  if (status === 'closed' || status === 'false') filter.active = false;
+  return { filter, status };
+};
+
+/** StaffActivityLog (Mongo). */
+const buildActivityFilter = ({ query = {}, now = Date.now } = {}) => {
+  const { companyId } = readListQuery(query);
+  const range = readRange(query.range);
+  const since = new Date(now() - rangeDays(range) * 24 * 60 * 60 * 1000);
+  const filter = { timestamp: { $gte: since } };
+  if (companyId) filter.company_id = companyId;
+  return { filter, range };
+};
+
 // El respondedor comun, con la firma local de este controlador (SI-11).
 const fail = (request, response, error) => respondError(request, response, error);
 
@@ -294,25 +362,8 @@ const platformInventory = (deps) => async (request, response) => {
     const crosswalk = await companyCrosswalk(d);
     const index = companyIndex(crosswalk);
 
-    const where = [];
-    const params = [];
-    if (companyId) {
-      const sqlId = crosswalk.find((c) => c.id === companyId)?.sqlId ?? null;
-      // Una compañia que no cruza no tiene inventario que enseñar. `1=0` y no
-      // "sin filtro": lo segundo devolveria el inventario de TODOS.
-      if (sqlId === null) { where.push('1 = 0'); } else { where.push('i.company_id = ?'); params.push(sqlId); }
-    }
-    // El console filtra por available|assigned|lost|in_repair. `item_inv` solo
-    // sabe de `warehouse`, asi que sostiene los dos primeros; los otros dos se
-    // DECLARAN como no medidos en `filters` y no se traducen a un WHERE que
-    // devolveria cero y se leeria como "no hay ninguno perdido".
-    const status = String(request.query?.status || '').trim();
-    if (status === 'available') where.push('i.warehouse <> 0');
-    if (status === 'assigned') where.push('i.warehouse = 0');
-    if (search) {
-      where.push('(i.serial_number LIKE ? OR i.item_group LIKE ? OR i.category_name LIKE ?)');
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
-    }
+    // El filtro lo arma buildInventoryFilter, compartido con el export.
+    const { where, params, status } = buildInventoryFilter({ query: request.query || {}, crosswalk });
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
     // Los totales se calculan SIN la clausula de estado, para que las cifras
@@ -373,17 +424,8 @@ const platformTransactions = (deps) => async (request, response) => {
     const crosswalk = await companyCrosswalk(d);
     const index = companyIndex(crosswalk);
 
-    const filter = {};
-    if (companyId) {
-      const name = crosswalk.find((c) => c.id === companyId)?.name;
-      filter.company = { $in: [companyId, ...(name ? [name] : [])] };
-    }
-    // `type` es una cadena guardada sin validar, asi que se compara tal cual.
-    // El vocabulario que el console ofrece (deposit|rental|sale|refund) NO
-    // esta verificado contra lo que hay en la coleccion: si una pantalla
-    // filtra y sale vacia, eso es lo primero que hay que mirar.
-    const type = String(request.query?.type || '').trim();
-    if (type) filter.type = type;
+    // Compartido con el export (ver buildTransactionsFilter).
+    const filter = buildTransactionsFilter({ query: request.query || {}, crosswalk });
 
     const [total, docs] = await Promise.all([
       d.Transaction.countDocuments(filter),
@@ -430,16 +472,8 @@ const platformEvents = (deps) => async (request, response) => {
 
     // Solo eventos. Ver EVENT_TYPE en helpers/platformConsole.js: la coleccion
     // guarda mas de una cosa y el resto del servidor ya la acota asi.
-    const filter = { type: EVENT_TYPE };
-    if (companyId) filter.company_id = companyId;
-
-    // El console filtra por live|upcoming|closed. `upcoming` sale de
-    // `eventInfoDetail.dateBegin`, que vive en un objeto sin esquema y por
-    // tanto sin indice: ofrecerlo como filtro seria un barrido por pulsacion.
-    // Se CALCULA en cada fila, que es barato, y se declara no filtrable.
-    const status = String(request.query?.status || request.query?.active || '').trim();
-    if (status === 'live' || status === 'true') filter.active = true;
-    if (status === 'closed' || status === 'false') filter.active = false;
+    // Compartido con el export (ver buildEventsFilter).
+    const { filter, status } = buildEventsFilter({ query: request.query || {} });
 
     const [total, docs, live] = await Promise.all([
       d.Event.countDocuments(filter),
@@ -481,10 +515,8 @@ const platformActivity = (deps) => async (request, response) => {
     const { page, limit, companyId } = readListQuery(request.query || {});
     const index = companyIndex(await companyCrosswalk(d));
 
-    const range = readRange(request.query?.range);
-    const since = new Date(Date.now() - rangeDays(range) * 24 * 60 * 60 * 1000);
-    const filter = { timestamp: { $gte: since } };
-    if (companyId) filter.company_id = companyId;
+    // Compartido con el export (ver buildActivityFilter).
+    const { filter, range } = buildActivityFilter({ query: request.query || {} });
 
     const [total, docs] = await Promise.all([
       d.StaffActivityLog.countDocuments(filter),
@@ -1056,6 +1088,11 @@ const platformCompanyMerchant = () => async (request, response) =>
   response.status(501).json(MERCHANT_NOT_SERVED);
 
 module.exports = {
+  // Constructores de filtro, compartidos con el export del console.
+  buildInventoryFilter,
+  buildTransactionsFilter,
+  buildEventsFilter,
+  buildActivityFilter,
   platformMe,
   platformCompanies,
   platformSummary,
