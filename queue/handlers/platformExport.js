@@ -149,7 +149,7 @@ const createPlatformExportHandler = (deps = {}) => {
     if (!isSupportedResource(resource)) {
       // Un recurso que no servimos falla aqui y no a medio fichero. El mensaje
       // nombra los que si, porque el operador no puede adivinarlos.
-      throw new Error(`platform:export: recurso no soportado "${resource}" (soportados: ${RESOURCES.join(', ')})`);
+      throw new Error(`platform:export: unsupported resource "${resource}" (supported: ${RESOURCES.join(', ')})`);
     }
 
     const query = payload.filters || {};
@@ -168,7 +168,7 @@ const createPlatformExportHandler = (deps = {}) => {
         for (const row of rows) csv.writeRow(row);
         if (csv.rowCount > MAX_EXPORT_ROWS) {
           throw new Error(
-            `platform:export: el conjunto supera ${MAX_EXPORT_ROWS} filas; acota los filtros antes de exportar`
+            `platform:export: the filtered set exceeds ${MAX_EXPORT_ROWS} rows; narrow the filters before exporting`
           );
         }
         if (!nextCursor || rows.length < CHUNK_SIZE) break;

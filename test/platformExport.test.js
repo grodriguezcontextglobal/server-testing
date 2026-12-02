@@ -138,7 +138,7 @@ describe('handler platform:export', () => {
     const h = createPlatformExportHandler(baseDeps({}));
     await assert.rejects(
       () => h({ id: 'j1', payload: { resource: 'facturas' } }),
-      /recurso no soportado "facturas"/
+      /unsupported resource "facturas"/
     );
   });
 
