@@ -362,10 +362,76 @@ const fetchAttachmentAsBase64 = async (key) => {
   return buffer.toString("base64");
 };
 
-function extractS3Key(fullUrl) {
-  // Extract everything after the .com/ or first forward slash if .com isn't present
-  const matches = fullUrl.match(/\.com\/(.*)|\/(.*)/);
-  return matches ? matches[1] || matches[2] : null;
+/**
+ * De lo que haya guardado en `document_url` a `{ bucket, key }`.
+ *
+ * POR QUÉ EXISTE ESTA FUNCIÓN Y NO LA ANTERIOR. La anterior era:
+ *
+ *     fullUrl.match(/\.com\/(.*)|\/(.*)/)
+ *
+ * y estaba rota para CUALQUIER `https://`. La alternancia de una expresión
+ * regular se resuelve **por posición, no por alternativa**: el motor avanza
+ * carácter a carácter y en cada índice prueba primero `\.com\/` y luego `\/`.
+ * La primera posición que casa algo es el índice 6 —la barra de `https://`—
+ * y ahí gana la segunda alternativa. `.com/` no llegaba a probarse nunca.
+ *
+ * Resultado medido con una URL real (2026-12-01):
+ *
+ *   entra  https://mi.bucket.s3.us-east-2.amazonaws.com/companies/x/doc.pdf
+ *   salía  "/mi.bucket.s3.us-east-2.amazonaws.com/companies/x/doc.pdf"
+ *
+ * o sea el host METIDO DENTRO de la clave. Firmar eso produce una URL
+ * perfectamente válida contra un objeto que no existe, y el usuario ve un
+ * `NoSuchKey` de S3 en la cara. Esa cadena era, carácter por carácter, el
+ * campo `Resource` del error.
+ *
+ * POR QUÉ NO SE NOTABA. En `document_url` conviven dos formas: unos registros
+ * guardan la CLAVE y otros la URL completa que devuelve `uploadPdfToS3` en su
+ * `Location`. Con una clave la función ni se llamaba, así que un extractor
+ * roto parecía funcionar. Mientras las dos formas convivan, esto tiene que
+ * aceptar las dos.
+ *
+ * EL BUCKET SE DEVUELVE, no se asume. La lección ya estaba escrita en
+ * `getTemporaryDownloadUrl`: quien sube devuelve su bucket y quien firma lo
+ * usa, porque leerlo dos veces del entorno invita a que subida y firma
+ * discrepen — y eso no falla, produce una URL que da error de S3.
+ *
+ * @param {string} value Clave, URL virtual-hosted o URL de estilo path.
+ * @param {string} [fallbackBucket] El que se usa si el valor no dice ninguno.
+ * @returns {{bucket: string|undefined, key: string}}
+ */
+function parseS3Location(value, fallbackBucket) {
+  const raw = String(value == null ? "" : value).trim().replace(/`/g, "");
+
+  // Una clave a secas: ni host del que sacar bucket, ni nada que decodificar.
+  if (!/^https?:\/\//i.test(raw)) {
+    return { bucket: fallbackBucket, key: raw.replace(/^\/+/, "") };
+  }
+
+  const url = new URL(raw);
+  // `pathname` viene percent-encoded; las claves se guardan en claro.
+  let path = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+  let bucket = fallbackBucket;
+
+  // Virtual-hosted: `<bucket>.s3.<region>.amazonaws.com/<clave>`.
+  const virtualHosted = /^(.+?)\.s3[.-][^.]+\.amazonaws\.com$/i.exec(url.hostname)
+    || /^(.+?)\.s3\.amazonaws\.com$/i.exec(url.hostname);
+  if (virtualHosted) {
+    bucket = virtualHosted[1];
+    return { bucket, key: path };
+  }
+
+  // Estilo path: `s3.<region>.amazonaws.com/<bucket>/<clave>`. El bucket es el
+  // primer segmento, y NO se compara contra el del entorno a propósito: si la
+  // URL apunta a otro bucket, lo correcto es firmar contra ese y no contra el
+  // configurado, que es justo el fallo que se quiere evitar.
+  const slash = path.indexOf("/");
+  if (slash > 0) {
+    bucket = path.slice(0, slash);
+    path = path.slice(slash + 1);
+  }
+
+  return { bucket, key: path };
 }
 
 /**
@@ -382,15 +448,14 @@ function extractS3Key(fullUrl) {
  * @returns {Promise<string>} - The temporary download URL
  */
 const getTemporaryDownloadUrl = async (key, expirationMinutes = 5, { bucket } = {}) => {
-  let sanitazedKey = key;
-  const bucketName = bucket || process.env.AWS_S3_BUCKET_NAME;
+  // Siempre se interpreta, nunca "solo si parece una URL": esa condición era
+  // la que dejaba pasar la forma equivocada sin que nadie lo viera.
+  const parsed = parseS3Location(key, bucket || process.env.AWS_S3_BUCKET_NAME);
+  const sanitazedKey = parsed.key;
+  const bucketName = bucket || parsed.bucket || process.env.AWS_S3_BUCKET_NAME;
 
-  // Only sanitize if it looks like a URL or starts with the bucket name
-  if (
-    key.includes(".com/") ||
-    (bucketName && key.startsWith(`${bucketName}/`))
-  ) {
-    sanitazedKey = extractS3Key(key);
+  if (!sanitazedKey) {
+    throw new Error("Failed to generate download URL: empty S3 key");
   }
 
   try {
@@ -411,9 +476,19 @@ const getTemporaryDownloadUrl = async (key, expirationMinutes = 5, { bucket } = 
 };
 
 /**
- * Deletes a document from AWS S3
- * @param {string} key - The S3 object key to delete
- * @returns {Promise<Object>} - The S3 deletion result
+ * Borra un documento de S3.
+ *
+ * SANEA LA CLAVE, Y ESTA ES LA MITAD QUE MÁS IMPORTABA. Antes recibía
+ * `document.document_url` tal cual, así que con una URL completa el
+ * `DeleteObject` iba contra una clave que no existe — y **S3 contesta 204
+ * igual**, porque borrar algo ausente no es un error para él. La consecuencia
+ * era silenciosa y de una sola dirección: el registro desaparecía de Mongo, la
+ * API contestaba "Document deleted successfully", el dashboard lo repetía al
+ * usuario, y el PDF se quedaba en el bucket para siempre. Un dato de cliente
+ * sobreviviendo a una eliminación que el sistema confirmó.
+ *
+ * @param {string} key Clave o URL completa del objeto a borrar.
+ * @returns {Promise<Object>} El resultado de la eliminación.
  */
 const deleteDocumentFromS3 = async (key) => {
   try {
@@ -421,9 +496,14 @@ const deleteDocumentFromS3 = async (key) => {
       throw new Error("Missing required parameter: key");
     }
 
+    const parsed = parseS3Location(key, process.env.AWS_S3_BUCKET_NAME);
+    if (!parsed.key) {
+      throw new Error("Missing required parameter: key");
+    }
+
     const command = new DeleteObjectCommand({
-      Bucket: process.env.AWS_S3_BUCKET_NAME,
-      Key: key,
+      Bucket: parsed.bucket || process.env.AWS_S3_BUCKET_NAME,
+      Key: parsed.key,
     });
 
     const deleteResult = await s3Client.send(command);
@@ -434,6 +514,7 @@ const deleteDocumentFromS3 = async (key) => {
 };
 
 module.exports = {
+  parseS3Location,
   uploadPdfToS3,
   uploadExcelToS3,
   uploadInventoryExportToS3,
