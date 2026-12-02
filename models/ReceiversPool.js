@@ -57,4 +57,15 @@ ReceiversPoolSchema.method("toJSON", function () {
   return object;
 });
 
+// Indices. La coleccion crecio a ~78k documentos sin ningun indice secundario,
+// asi que cada consulta era un COLLSCAN completo.
+//
+// Todos los filtros reales llevan eventSelected + company (controller/event.js 368/571/719,
+// controller/receiver.js 213, controller/receiverWorker.js 126) y ordenan por device,
+// de modo que un solo indice compuesto los sirve a todos:
+//   - { company, eventSelected } con proyeccion { device: 1 } -> consulta cubierta (sin leer documentos)
+//   - { eventSelected, company, device: { $in } } con proyeccion { device: 1 } -> consulta cubierta
+//   - { type, eventSelected, company }.sort({ device: 1 }) -> rango por prefijo, ya ordenado por device
+ReceiversPoolSchema.index({ eventSelected: 1, company: 1, device: 1 });
+
 module.exports = model("ReceiversPool", ReceiversPoolSchema);
