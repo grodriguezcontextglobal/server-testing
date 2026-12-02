@@ -68,4 +68,13 @@ ReceiversPoolSchema.method("toJSON", function () {
 //   - { type, eventSelected, company }.sort({ device: 1 }) -> rango por prefijo, ya ordenado por device
 ReceiversPoolSchema.index({ eventSelected: 1, company: 1, device: 1 });
 
+// Buscador global del pool (controller/search.js:265, searchingDevicePool).
+// Filtra por company en igualdad y ordena por _id, pero sus tres ramas son $regex
+// sin anclar, que no pueden hacer seek: hasta ahora el plan recorria el indice _id_
+// ENTERO (78.627 claves, 245 ms medidos) para un termino sin resultados.
+// Este indice sirve la igualdad y el orden a la vez, asi que el recorrido queda
+// acotado a los documentos de esa compania: 15 de las 17 bajan a <5.000 docs,
+// y la mayor de 78.627 a 35.709.
+ReceiversPoolSchema.index({ company: 1, _id: 1 });
+
 module.exports = model("ReceiversPool", ReceiversPoolSchema);
