@@ -143,16 +143,19 @@ const createPlatformExportHandler = (deps = {}) => {
   const now = deps.now || Date.now;
   const tmpDir = deps.tmpDir || os.tmpdir();
 
-  return async function platformExportHandler(job) {
-    const payload = job?.payload || {};
-    const resource = String(payload.resource || '');
+  // FIRMA: el worker llama `handler(job.payload, job)` (queue/worker.js:93), no
+  // `handler(job)`. Recibir el job entero aqui hacia que `payload.payload` fuera
+  // undefined y todo recurso se leyera como "": el job moria con "unsupported
+  // resource" aunque el payload trajera uno valido.
+  return async function platformExportHandler(payload = {}, job = {}) {
+    const resource = String(payload?.resource || '');
     if (!isSupportedResource(resource)) {
       // Un recurso que no servimos falla aqui y no a medio fichero. El mensaje
       // nombra los que si, porque el operador no puede adivinarlos.
       throw new Error(`platform:export: unsupported resource "${resource}" (supported: ${RESOURCES.join(', ')})`);
     }
 
-    const query = payload.filters || {};
+    const query = payload?.filters || {};
     const crosswalk = await d.companyCrosswalk(d);
     const index = d.companyIndex(crosswalk);
 

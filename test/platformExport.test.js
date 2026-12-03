@@ -137,7 +137,7 @@ describe('handler platform:export', () => {
   test('un recurso que no servimos falla antes de escribir nada', async () => {
     const h = createPlatformExportHandler(baseDeps({}));
     await assert.rejects(
-      () => h({ id: 'j1', payload: { resource: 'facturas' } }),
+      () => h({ resource: 'facturas' }, { id: 'j1' }),
       /unsupported resource "facturas"/
     );
   });
@@ -154,7 +154,8 @@ describe('handler platform:export', () => {
       },
     };
     const h = createPlatformExportHandler(baseDeps(readers));
-    const out = await h({ id: 'j2', payload: { resource: 'inventory' }, context: { uid: 'u1' } });
+    const job = { id: 'j2', payload: { resource: 'inventory' }, context: { uid: 'u1' } };
+    const out = await h(job.payload, job);
 
     assert.equal(llamadas, 2, 'deberia pedir un segundo trozo tras uno lleno');
     assert.equal(out.rowCount, CHUNK_SIZE + 1);
@@ -169,8 +170,24 @@ describe('handler platform:export', () => {
       events: async () => { llamadas += 1; return { rows: [{ id: 1 }], nextCursor: 'x' }; },
     };
     const h = createPlatformExportHandler(baseDeps(readers));
-    await h({ id: 'j3', payload: { resource: 'events' } });
+    await h({ resource: 'events' }, { id: 'j3' });
     assert.equal(llamadas, 1);
+  });
+
+  // REGRESION. El worker invoca `handler(job.payload, job)` (queue/worker.js:93).
+  // Con la firma anterior —`handler(job)`, leyendo `job.payload`— el handler
+  // recibia el payload y buscaba `payload.payload`: undefined, asi que TODO
+  // recurso se leia como '' y el job moria con 'unsupported resource' aunque el
+  // payload trajera uno valido. Paso a produccion porque el test de entonces
+  // llamaba al handler como yo creia que se llamaba, no como lo llama el worker.
+  test('se invoca como lo hace el worker: handler(job.payload, job)', async () => {
+    const h = createPlatformExportHandler(baseDeps({
+      inventory: async () => ({ rows: [{ id: 1 }], nextCursor: null }),
+    }));
+    const job = { id: 'j4', payload: { resource: 'inventory' }, context: { uid: 'u1' } };
+    const out = await h(job.payload, job);   // <- exactamente la llamada del worker
+    assert.equal(out.resource, 'inventory');
+    assert.equal(out.rowCount, 1);
   });
 
   test('las columnas estan declaradas para los cuatro recursos', () => {
