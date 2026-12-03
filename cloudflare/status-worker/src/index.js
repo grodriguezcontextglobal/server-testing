@@ -191,12 +191,77 @@ const kumaStatus = (value) => {
 const componentFromMonitors = (rows) =>
   rows.some((row) => row.status === "down") ? "degraded" : "operational";
 
+/**
+ * Cuanto tiempo estuvo caido un monitor dentro de una ventana, a partir de sus
+ * TRANSICIONES.
+ *
+ * Es exacto, no muestreado: Kuma solo habla cuando algo cambia, asi que se sabe
+ * el instante de cada cambio y el tiempo entre dos de ellos es tiempo cierto.
+ * Un muestreo cada minuto, en cambio, solo puede decir "en algun momento de
+ * este minuto".
+ *
+ * LO QUE NO HACE, y es deliberado: si no se sabe con que estado ENTRA la
+ * ventana, devuelve `unknown` en vez de suponer que estaba bien. Un monitor del
+ * que no hay dato no es un monitor con 100 %. Es la misma regla que ya aplica
+ * `publishedStatus` con los estados caducados.
+ */
+const uptimeFromTransitions = ({ transitions = [], from, to, initial = null }) => {
+  const start = Date.parse(from);
+  const end = Date.parse(to);
+  const windowMs = Number.isFinite(start) && Number.isFinite(end) ? end - start : 0;
+  const sinDatos = { uptime: null, downMs: 0, windowMs, incidents: 0, unknown: true };
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return sinDatos;
+
+  const ordenadas = transitions
+    .filter((t) => t && Number.isFinite(Date.parse(t.at)) && t.to_status)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+  // El estado con el que entra la ventana: el ultimo conocido antes de ella y,
+  // si no lo hay, el `from_status` de la primera transicion de dentro — que es
+  // justamente lo que habia antes.
+  let estado = initial;
+  if (!estado && ordenadas.length) estado = ordenadas[0].from_status || null;
+  if (!estado) return sinDatos;
+
+  let cursor = start;
+  let downMs = 0;
+  let incidents = 0;
+
+  for (const t of ordenadas) {
+    // Se recorta a la ventana: una transicion de fuera no puede aportar tiempo.
+    const at = Math.min(Math.max(Date.parse(t.at), start), end);
+    if (estado === "down") downMs += at - cursor;
+    // Se cuentan las caidas que EMPIEZAN dentro. Una que venia de antes ya se
+    // conto en su ventana, y volver a contarla aqui inflaria el numero.
+    if (t.to_status === "down" && estado !== "down") incidents += 1;
+    estado = t.to_status;
+    cursor = at;
+  }
+  if (estado === "down") downMs += end - cursor;
+
+  return { uptime: 1 - downMs / windowMs, downMs, windowMs, incidents, unknown: false };
+};
+
+
 /** Fallos consecutivos antes de cambiar el estado publicado. Ver §8.3: un
  *  tropiezo de red no puede anunciarle a tus clientes que estás caído. */
 const FAILURES_BEFORE_DOWN = 2;
 
 const PROBE_TIMEOUT_MS = 10_000;
 const HISTORY_DAYS = 90;
+
+/**
+ * Retencion del historial POR MONITOR (`monitor_events`).
+ *
+ * Mucho mas larga que la de `checks` porque es otra cosa: aquello son
+ * muestras por minuto —caras— y esto son transiciones, que para un worker
+ * sano son unas pocas al año. Trece meses y medio permite comparar un mes
+ * contra el mismo mes del año pasado, que es la pregunta que se acaba
+ * haciendo, y aun asi pone un techo: un monitor que parpadee sin parar no
+ * puede crecer sin limite.
+ */
+const MONITOR_HISTORY_DAYS = 400;
 
 /**
  * A partir de aquí, un estado guardado deja de ser creíble y se publica como
@@ -433,6 +498,11 @@ const runChecks = async (env) => {
   if (now.getUTCHours() === 3 && now.getUTCMinutes() < 2) {
     const cutoff = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString();
     await env.DB.prepare("DELETE FROM checks WHERE at < ?").bind(cutoff).run();
+
+    // El historial por monitor aguanta mucho mas: son transiciones, no
+    // muestras. La poda esta por el caso patologico, no por el normal.
+    const cutoffMonitores = new Date(Date.now() - MONITOR_HISTORY_DAYS * 86_400_000).toISOString();
+    await env.DB.prepare("DELETE FROM monitor_events WHERE at < ?").bind(cutoffMonitores).run();
   }
 };
 
@@ -663,6 +733,318 @@ const page = (snapshot) => `<!doctype html>
  * cabecera es justo lo que no se acierta en ese momento. La página no contiene
  * ningún secreto: el token lo escribe quien la usa y solo vive en su navegador.
  */
+/* ------------------------------------------------------------------ *
+ * Historial interno — workers y servidores
+ *
+ * NO ES LA PAGINA PUBLICA, y la diferencia importa. La publica habla de
+ * componentes de negocio ("Background jobs") a proposito, para no publicar el
+ * mapa de la arquitectura. Esta dice "Delete worker" y "Email worker", que es
+ * informacion interna: por eso los datos van detras del token, igual que
+ * `/incident`.
+ *
+ * Los dos lados salen de sitios distintos porque se recogen distinto:
+ *   - workers    -> `monitor_events`, transiciones que empuja Kuma
+ *   - servidores -> `daily_uptime`, ya agregado por el cron desde el dia uno
+ * ------------------------------------------------------------------ */
+
+const historyJson = async (request, env) => {
+  if (!env.INGEST_TOKEN) return new Response("not configured", { status: 503 });
+
+  const url = new URL(request.url);
+  const provided =
+    request.headers.get("x-status-token") || url.searchParams.get("token");
+  if (provided !== env.INGEST_TOKEN) return new Response("unauthorized", { status: 401 });
+
+  const pedidos = parseInt(url.searchParams.get("days") || "30", 10);
+  const days = Math.min(Math.max(Number.isFinite(pedidos) ? pedidos : 30, 1), MONITOR_HISTORY_DAYS);
+  const to = new Date().toISOString();
+  const from = new Date(Date.now() - days * 86_400_000).toISOString();
+
+  const filas = await env.DB.prepare(
+    `SELECT monitor, component, at, from_status, to_status
+       FROM monitor_events WHERE at >= ? ORDER BY at`
+  )
+    .bind(from)
+    .all();
+
+  // Con que estado entra cada monitor en la ventana. Sin esto, un worker que
+  // lleva caido desde antes saldria como "sin datos" justo cuando mas importa.
+  const previas = await env.DB.prepare(
+    `SELECT monitor, to_status FROM monitor_events
+      WHERE id IN (SELECT MAX(id) FROM monitor_events WHERE at < ? GROUP BY monitor)`
+  )
+    .bind(from)
+    .all();
+  const inicial = new Map((previas.results || []).map((r) => [r.monitor, r.to_status]));
+
+  const actuales = await env.DB.prepare(
+    "SELECT monitor, component, status, updated_at FROM monitor_state"
+  ).all();
+
+  const porMonitor = new Map();
+  for (const r of actuales.results || []) {
+    porMonitor.set(r.monitor, {
+      monitor: r.monitor,
+      component: r.component,
+      current: r.status,
+      updatedAt: r.updated_at,
+      transitions: [],
+    });
+  }
+  for (const r of filas.results || []) {
+    if (!porMonitor.has(r.monitor)) {
+      // Un monitor que dejo historial y ya no esta en `monitor_state` sigue
+      // contando: borrarlo de la vista seria borrar sus caidas pasadas.
+      porMonitor.set(r.monitor, {
+        monitor: r.monitor,
+        component: r.component,
+        current: null,
+        updatedAt: null,
+        transitions: [],
+      });
+    }
+    porMonitor.get(r.monitor).transitions.push({
+      at: r.at,
+      from_status: r.from_status,
+      to_status: r.to_status,
+    });
+  }
+
+  const monitors = [...porMonitor.values()]
+    .map((m) => ({
+      ...m,
+      ...uptimeFromTransitions({
+        transitions: m.transitions,
+        from,
+        to,
+        initial: inicial.get(m.monitor) || null,
+      }),
+    }))
+    .sort((a, b) => a.monitor.localeCompare(b.monitor));
+
+  // Servidores. `daily_uptime` existe justamente para no recorrer `checks`.
+  const diario = await env.DB.prepare(
+    `SELECT component, day, ok, total FROM daily_uptime
+      WHERE day >= ? AND total > 0 ORDER BY component, day`
+  )
+    .bind(from.slice(0, 10))
+    .all();
+
+  const incidencias = await env.DB.prepare(
+    `SELECT component, at, from_status, to_status FROM events
+      WHERE at >= ? ORDER BY at DESC LIMIT 200`
+  )
+    .bind(from)
+    .all();
+
+  return Response.json(
+    {
+      from,
+      to,
+      days,
+      monitors,
+      daily: diario.results || [],
+      events: incidencias.results || [],
+    },
+    { headers: { "cache-control": "no-store" } }
+  );
+};
+
+/**
+ * La pagina del historial. No lleva ningun dato dentro: es un cascaron con un
+ * campo de token que pide `/api/history.json`, igual que `/admin`. Asi el HTML
+ * se puede servir sin autenticar sin filtrar nada.
+ *
+ * Nota para quien la edite: esto vive dentro de una plantilla, asi que el
+ * guion del cliente usa concatenacion y NO plantillas — un `${` aqui lo
+ * interpretaria el Worker al construir la pagina, no el navegador.
+ */
+const historyPage = () => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Service history</title>
+<style>
+  :root { --bg:#fbfbfa; --fg:#1a1a18; --muted:#6b6b66; --card:#fff; --line:#e6e6e2; --accent:#b8791f;
+          --ok:#2f7d4f; --down:#b3261e; --unknown:#8a8a85; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg:#16161a; --fg:#ececea; --muted:#9a9a95; --card:#1e1e23; --line:#2c2c33; --accent:#d69a3c;
+    --ok:#5cb87f; --down:#e2695f; --unknown:#777772; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width:880px; margin:0 auto; padding:40px 16px 64px; }
+  h1 { font-size:1.2rem; margin:0 0 4px; }
+  h2 { font-size:.95rem; margin:32px 0 10px; }
+  p.sub { color:var(--muted); font-size:.88rem; margin:0 0 20px; }
+  .bar { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  label { display:block; font-size:.78rem; font-weight:600; margin:0 0 5px; color:var(--muted); }
+  input, select { padding:9px 11px; font:inherit; color:var(--fg);
+    background:var(--card); border:1px solid var(--line); border-radius:8px; }
+  button { padding:9px 16px; font:inherit; font-weight:600; cursor:pointer;
+    background:var(--accent); color:#fff; border:none; border-radius:8px; }
+  table { width:100%; border-collapse:collapse; margin-top:4px; font-size:.86rem; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+  th { font-size:.74rem; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); font-weight:600; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:.74rem; font-weight:600; }
+  .s-operational { background:color-mix(in srgb, var(--ok) 16%, transparent); color:var(--ok); }
+  .s-down { background:color-mix(in srgb, var(--down) 16%, transparent); color:var(--down); }
+  .s-unknown { background:color-mix(in srgb, var(--unknown) 16%, transparent); color:var(--unknown); }
+  .spark { display:flex; gap:1px; }
+  .spark i { width:4px; height:16px; border-radius:1px; background:var(--unknown); }
+  #out { margin-top:14px; font-size:.84rem; color:var(--muted); white-space:pre-wrap; }
+  .empty { color:var(--muted); font-size:.86rem; padding:10px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Service history</h1>
+  <p class="sub">Internal view. Per-worker detail is deliberately not on the public status page.</p>
+
+  <div class="bar">
+    <div style="flex:1 1 220px">
+      <label for="token">Token</label>
+      <input id="token" type="password" autocomplete="off" placeholder="INGEST_TOKEN" style="width:100%">
+    </div>
+    <div>
+      <label for="days">Window</label>
+      <select id="days">
+        <option value="7">7 days</option>
+        <option value="30" selected>30 days</option>
+        <option value="90">90 days</option>
+        <option value="365">1 year</option>
+      </select>
+    </div>
+    <button id="go">Load</button>
+  </div>
+  <div id="out"></div>
+
+  <div id="body" hidden>
+    <h2>Background workers</h2>
+    <div id="workers"></div>
+    <h2>Servers</h2>
+    <div id="servers"></div>
+    <h2>Recent transitions</h2>
+    <div id="events"></div>
+  </div>
+</div>
+
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(v) {
+    return String(v === null || v === undefined ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function pill(status) {
+    var cls = status === 'operational' ? 's-operational'
+            : status === 'down' ? 's-down' : 's-unknown';
+    return '<span class="pill ' + cls + '">' + esc(status || 'no data') + '</span>';
+  }
+
+  // Sin dato NO es 100 %. Se dice que no se sabe.
+  function pct(m) {
+    if (m.unknown || m.uptime === null) return '--';
+    return (m.uptime * 100).toFixed(m.uptime > 0.9999 ? 3 : 2) + ' %';
+  }
+
+  function dur(ms) {
+    if (!ms) return '0';
+    var s = Math.round(ms / 1000);
+    if (s < 90) return s + 's';
+    var mnt = Math.round(s / 60);
+    if (mnt < 90) return mnt + 'm';
+    var h = Math.round(mnt / 60);
+    if (h < 48) return h + 'h';
+    return Math.round(h / 24) + 'd';
+  }
+
+  function table(head, rows) {
+    if (!rows.length) return '<p class="empty">Nothing recorded in this window.</p>';
+    return '<table><thead><tr>' + head.join('') + '</tr></thead><tbody>'
+         + rows.join('') + '</tbody></table>';
+  }
+
+  function render(data) {
+    $('workers').innerHTML = table(
+      ['<th>Worker</th>', '<th>Now</th>', '<th class="num">Uptime</th>',
+       '<th class="num">Down</th>', '<th class="num">Outages</th>', '<th>Last change</th>'],
+      data.monitors.map(function (m) {
+        return '<tr><td>' + esc(m.monitor) + '</td>'
+          + '<td>' + pill(m.current) + '</td>'
+          + '<td class="num">' + pct(m) + '</td>'
+          + '<td class="num">' + dur(m.downMs) + '</td>'
+          + '<td class="num">' + m.incidents + '</td>'
+          + '<td>' + esc(m.updatedAt ? m.updatedAt.replace('T', ' ').slice(0, 16) : '') + '</td></tr>';
+      })
+    );
+
+    // Servidores: una barra por dia, de lo que el cron ya agrego.
+    var porComp = {};
+    data.daily.forEach(function (d) {
+      (porComp[d.component] = porComp[d.component] || []).push(d);
+    });
+    var comps = Object.keys(porComp).sort();
+    $('servers').innerHTML = table(
+      ['<th>Component</th>', '<th class="num">Uptime</th>', '<th class="num">Days</th>', '<th>By day</th>'],
+      comps.map(function (c) {
+        var ds = porComp[c];
+        var ok = 0, total = 0;
+        var barras = ds.map(function (d) {
+          ok += d.ok; total += d.total;
+          var r = d.total ? d.ok / d.total : 0;
+          var col = r > 0.999 ? 'var(--ok)' : (r > 0.95 ? 'var(--accent)' : 'var(--down)');
+          return '<i style="background:' + col + '" title="' + esc(d.day) + ': '
+               + (r * 100).toFixed(2) + ' %"></i>';
+        }).join('');
+        return '<tr><td>' + esc(c) + '</td>'
+          + '<td class="num">' + (total ? (ok / total * 100).toFixed(3) + ' %' : '--') + '</td>'
+          + '<td class="num">' + ds.length + '</td>'
+          + '<td><div class="spark">' + barras + '</div></td></tr>';
+      })
+    );
+
+    $('events').innerHTML = table(
+      ['<th>When</th>', '<th>Component</th>', '<th>Change</th>'],
+      data.events.map(function (e) {
+        return '<tr><td>' + esc(e.at.replace('T', ' ').slice(0, 16)) + '</td>'
+          + '<td>' + esc(e.component) + '</td>'
+          + '<td>' + pill(e.from_status) + ' &rarr; ' + pill(e.to_status) + '</td></tr>';
+      })
+    );
+
+    $('body').hidden = false;
+  }
+
+  $('go').addEventListener('click', function () {
+    var token = $('token').value.trim();
+    if (!token) { $('out').textContent = 'Token required.'; return; }
+    $('out').textContent = 'Loading...';
+    fetch('/api/history.json?days=' + encodeURIComponent($('days').value), {
+      headers: { 'x-status-token': token },
+      cache: 'no-store'
+    })
+      .then(function (r) {
+        if (r.status === 401) throw new Error('Wrong token.');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        $('out').textContent = data.monitors.length + ' monitors, '
+          + data.days + ' days, since ' + data.from.slice(0, 10) + '.';
+        render(data);
+      })
+      .catch(function (e) { $('out').textContent = e.message; $('body').hidden = true; });
+  });
+</script>
+</body>
+</html>`;
+
 const adminPage = () => `<!doctype html>
 <html lang="en">
 <head>
@@ -999,6 +1381,15 @@ const ingest = async (request, env) => {
 
   const at = new Date().toISOString();
 
+  // El estado ANTERIOR de este monitor, leido antes de pisarlo. Es lo unico que
+  // convierte una sucesion de avisos en un historial: sin esto solo queda el
+  // ultimo valor, que es lo que habia hasta ahora.
+  const anterior = await env.DB.prepare(
+    "SELECT status FROM monitor_state WHERE monitor = ?"
+  )
+    .bind(monitorName)
+    .first();
+
   await env.DB.prepare(
     `INSERT INTO monitor_state (monitor, component, status, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(monitor) DO UPDATE SET
@@ -1008,6 +1399,17 @@ const ingest = async (request, env) => {
   )
     .bind(monitorName, component, status, at)
     .run();
+
+  // Solo si CAMBIA. Kuma ya solo avisa en los cambios, pero un reintento suyo
+  // repetiria el mismo aviso y duplicaria la fila, y un duplicado en una tabla
+  // de transiciones no es ruido: parte un tramo en dos y desplaza el calculo.
+  if (!anterior || anterior.status !== status) {
+    await env.DB.prepare(
+      "INSERT INTO monitor_events (monitor, component, at, from_status, to_status) VALUES (?, ?, ?, ?, ?)"
+    )
+      .bind(monitorName, component, at, anterior ? anterior.status : null, status)
+      .run();
+  }
 
   const rows = await env.DB.prepare(
     "SELECT status FROM monitor_state WHERE component = ?"
@@ -1064,6 +1466,8 @@ export {
   MONITOR_COMPONENT,
   kumaStatus,
   componentFromMonitors,
+  uptimeFromTransitions,
+  MONITOR_HISTORY_DAYS,
 };
 
 export default {
@@ -1099,6 +1503,23 @@ const route = async (request, env) => {
     if (url.pathname === "/incident") {
       if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
       return postIncident(request, env);
+    }
+
+    // Datos del historial interno. Van detras del token porque nombran los
+    // workers uno a uno, y eso es arquitectura, no estado de cara al cliente.
+    if (url.pathname === "/api/history.json") {
+      return historyJson(request, env);
+    }
+
+    if (url.pathname === "/history") {
+      return new Response(historyPage(), {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          // Como `/admin`: tiene un campo de token, asi que nunca empotrable.
+          "content-security-policy": "frame-ancestors 'none'",
+        },
+      });
     }
 
     if (url.pathname === "/admin") {

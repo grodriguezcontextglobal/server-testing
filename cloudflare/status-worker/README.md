@@ -209,7 +209,7 @@ wrangler login
 wrangler d1 create devitrak-status
 #    → copiar el database_id que imprime y pegarlo en wrangler.toml
 
-# 2. El esquema
+# 2. El esquema (tambien al AÑADIR tablas: `monitor_events` es nueva)
 wrangler d1 execute devitrak-status --remote --file=./schema.sql
 
 # 3. El webhook de Teams, como SECRETO (lleva la firma `sig=`)
@@ -260,6 +260,70 @@ wrangler tail                                   # ver la ronda en vivo
 | `/` | La página de estado |
 | `/api/status.json` | El snapshot público, en JSON |
 | `/healthz` | Sondeo del propio Worker, para poder vigilar al vigilante |
+| `/history` | Historial interno de workers y servidores. Pide token |
+| `/api/history.json` | Sus datos. **Exige** el token (`x-status-token`) |
+
+---
+
+## El historial interno: `/history`
+
+La página pública contesta «¿está arriba?». Esta contesta **«¿cuántas veces se
+paró el DeleteWorker en octubre?»**, que hasta ahora no se podía responder.
+
+### Por qué no se podía
+
+`monitor_state` tiene `PRIMARY KEY (monitor)`: cada aviso de Kuma **pisaba** al
+anterior y solo quedaba el estado actual. Y `events` guarda la transición del
+**componente** (`background_jobs` entero), no la de cada worker, así que si caía
+el de correo y después el de borrados, **el segundo no dejaba rastro** — el
+componente ya estaba en rojo.
+
+La tabla `monitor_events` lo arregla: una fila por **cambio** de cada monitor.
+
+### Transiciones, no muestras
+
+Es la decisión que lo hace barato y además más exacto. Kuma solo habla cuando
+algo cambia, así que se conoce el **instante** de cada cambio y el tiempo entre
+dos de ellos es tiempo cierto. Un muestreo por minuto solo puede decir «en algún
+momento de este minuto», y cuesta 1.440 filas al día por monitor.
+
+Un worker que cae una vez por semana deja **104 filas al año**. Por eso la
+retención son **400 días** (`MONITOR_HISTORY_DAYS`) y no los 90 de `checks`:
+trece meses y medio permiten comparar un mes contra el mismo mes del año
+pasado. La poda existe solo por el caso patológico de un monitor que parpadee.
+
+### Sin dato no es 100 %
+
+`uptimeFromTransitions` devuelve `unknown` cuando no sabe con qué estado entra la
+ventana, y la página pinta `--`. Es la misma regla que ya aplica
+`publishedStatus` con los estados caducados: **un monitor del que no hay dato no
+es un monitor perfecto**, y una página que redondea hacia arriba lo que no sabe
+deja de valer el día que alguien la contrasta.
+
+### Por qué va detrás del token
+
+Esta página dice «Delete worker» y «Email worker». La pública dice «Background
+jobs» **a propósito**, para no publicar el mapa de la arquitectura (§8.1). Así
+que los datos van autenticados como `/incident`, y el HTML es un cascarón sin
+nada dentro: el navegador los pide con el token que teclea quien mira. Un test
+comprueba que el secreto no acaba en el HTML, porque esa página **se sirve sin
+autenticar**.
+
+### El historial empieza el día del despliegue
+
+No hay vuelta atrás: lo anterior solo existe dentro de Kuma, en su SQLite, con
+**60 días** de retención (*Settings → Monitor History*). Si se quiere ese pasado,
+hay que volcarlo una vez — y **agregado por hora, no en crudo**: 11 monitores ×
+60 días × 1 por minuto son ~950.000 filas, contra un límite gratuito de 100.000
+escrituras al día en D1. El fichero no se copia a pelo, que lo tiene abierto un
+servicio: `VACUUM INTO`.
+
+### Lo que esta página NO cubre
+
+Lo mismo que `/ingest`: si Kuma dejara de funcionar con la VM en pie, sus
+monitores se quedan congelados en su último valor y aquí se vería un tramo verde
+que en realidad es silencio. Esa clase de fallo la cubren los sondeos de
+`/health` y `/ready`, que son de este Worker y no dependen de Kuma.
 
 ---
 

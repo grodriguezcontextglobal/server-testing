@@ -1088,6 +1088,11 @@ const platformCompanyMerchant = () => async (request, response) =>
   response.status(501).json(MERCHANT_NOT_SERVED);
 
 module.exports = {
+  // Se exporta para que el job del export monte EXACTAMENTE el mismo juego de
+  // dependencias que la pantalla. Ensamblarlo a mano alla hizo que faltara
+  // CompanySubscription, que companyCrosswalk necesita, y todos los jobs
+  // murieran con "Cannot read properties of undefined (reading 'find')".
+  realDeps,
   // Constructores de filtro, compartidos con el export del console.
   buildInventoryFilter,
   buildTransactionsFilter,

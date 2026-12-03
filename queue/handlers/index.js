@@ -234,13 +234,11 @@ const { uploadPlatformExportToS3 } = require("../../helpers/s3Upload");
 // compañias (ver controller/platformExport.js).
 register(
   "platform:export",
-  createPlatformExportHandler({
-    query: (sql, params) => require("../../mysql/database/config")().query(sql, params),
-    Transaction: require("../../models/Transaction"),
-    Event: require("../../models/Event"),
-    StaffActivityLog: require("../../models/StaffActivityLog"),
-    uploadExport: uploadPlatformExportToS3,
-  })
+  // Solo la subida a S3, que es lo unico que el controlador NO tiene. El
+  // resto de dependencias (query, modelos, companyCrosswalk) las monta el
+  // propio handler desde controller/platform.js, para que no puedan
+  // desincronizarse de las que usa la pantalla.
+  createPlatformExportHandler({ uploadExport: uploadPlatformExportToS3 })
 );
 
 const { createInventoryImportHandler } = require("./inventoryImportSpreadsheet");
