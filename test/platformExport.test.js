@@ -315,3 +315,39 @@ describe('GET /api/platform/exports/:jobId/file', () => {
     assert.equal(res.headers['cache-control'], 'no-store');
   });
 });
+
+/**
+ * El segundo fallo en produccion: el handler ensamblaba sus dependencias a
+ * mano y se le olvido `CompanySubscription`, que `companyCrosswalk` lee. Todos
+ * los jobs morian con "Cannot read properties of undefined (reading 'find')".
+ *
+ * Estas pruebas no comprueban una lista escrita a mano —eso solo mueve el
+ * olvido de sitio—, sino que lo montado cubre lo que el controlador declara
+ * como real. Si manana `realDeps()` gana una dependencia, llega aqui sola.
+ */
+describe('dependencias del handler', () => {
+  const platform = require('../controller/platform');
+
+  test('monta TODAS las dependencias reales del controlador', () => {
+    // Produccion solo inyecta la subida a S3 (queue/handlers/index.js).
+    const h = createPlatformExportHandler({ uploadExport: async () => ({}) });
+    for (const clave of Object.keys(platform.realDeps())) {
+      assert.ok(h.deps[clave], `falta la dependencia ${clave}`);
+    }
+  });
+
+  test('companyCrosswalk puede correr con lo que el handler monta', async () => {
+    const h = createPlatformExportHandler({ uploadExport: async () => ({}) });
+    // No se toca la red, pero SOLO se sustituye lo que el handler ya monto:
+    // si una dependencia falta, sigue valiendo undefined y companyCrosswalk
+    // revienta, que es justo lo que paso en produccion. Escribir los stubs
+    // sueltos haria pasar el test precisamente cuando falta la dependencia.
+    const lectura = { find: () => ({ select: () => ({ lean: async () => [] }) }) };
+    const d = { ...h.deps };
+    for (const clave of ['Company', 'CompanySubscription']) {
+      if (d[clave]) d[clave] = lectura;
+    }
+    if (d.query) d.query = async () => [[]];
+    assert.ok(Array.isArray(await platform.companyCrosswalk(d)));
+  });
+});

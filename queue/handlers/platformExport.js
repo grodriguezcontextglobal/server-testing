@@ -117,14 +117,16 @@ const createPlatformExportHandler = (deps = {}) => {
   const platform = deps.platform || require('../../controller/platform');
   const console_ = deps.console || require('../../helpers/platformConsole');
 
+  // Las dependencias parten de las REALES del controlador, y solo se
+  // sobrescriben las que el llamante quiera. Ensamblarlas a mano aqui ya costo
+  // un bug en produccion: faltaba CompanySubscription, que companyCrosswalk
+  // necesita, asi que todos los jobs morian con
+  // "Cannot read properties of undefined (reading 'find')".
+  // Partiendo de realDeps(), una dependencia nueva del controlador llega aqui
+  // sola y no hay forma de olvidarse de ninguna.
   const d = {
-    query: deps.query,
-    Transaction: deps.Transaction,
-    Event: deps.Event,
-    StaffActivityLog: deps.StaffActivityLog,
-    // companyCrosswalk vive en el controlador, no en el helper, y necesita los
-    // modelos: se le pasa el propio `d`, igual que hacen los GET de la pantalla.
-    Company: deps.Company || require("../../models/Company"),
+    ...platform.realDeps(),
+    ...deps,
     companyCrosswalk: deps.companyCrosswalk || platform.companyCrosswalk,
     companyIndex: deps.companyIndex || console_.companyIndex,
     resolveCompany: deps.resolveCompany || console_.resolveCompany,
@@ -137,7 +139,6 @@ const createPlatformExportHandler = (deps = {}) => {
     buildEventsFilter: platform.buildEventsFilter,
     buildActivityFilter: platform.buildActivityFilter,
   };
-
   const readers = deps.readers || buildReaders(d);
   const uploadExport = deps.uploadExport;
   const now = deps.now || Date.now;
@@ -147,7 +148,7 @@ const createPlatformExportHandler = (deps = {}) => {
   // `handler(job)`. Recibir el job entero aqui hacia que `payload.payload` fuera
   // undefined y todo recurso se leyera como "": el job moria con "unsupported
   // resource" aunque el payload trajera uno valido.
-  return async function platformExportHandler(payload = {}, job = {}) {
+  const handler = async function platformExportHandler(payload = {}, job = {}) {
     const resource = String(payload?.resource || '');
     if (!isSupportedResource(resource)) {
       // Un recurso que no servimos falla aqui y no a medio fichero. El mensaje
@@ -196,6 +197,11 @@ const createPlatformExportHandler = (deps = {}) => {
       await fs.unlink(filePath).catch(() => {});
     }
   };
+
+  // Las dependencias montadas quedan visibles para que un test pueda
+  // comprobar que no falta ninguna de las que companyCrosswalk necesita.
+  handler.deps = d;
+  return handler;
 };
 
 module.exports = {
