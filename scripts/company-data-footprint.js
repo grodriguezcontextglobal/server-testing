@@ -214,7 +214,7 @@ const main = async () => {
   const verSql = process.argv.includes('--sql');
   const n = ids.join(',');
 
-  require('dotenv').config();
+  require('dotenv').config({ quiet: true });
   const db = require('../mysql/database/config')();
 
   const [[{ esquema }]] = await db.query('SELECT DATABASE() AS esquema');
