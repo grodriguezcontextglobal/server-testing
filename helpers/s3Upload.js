@@ -513,7 +513,68 @@ const deleteDocumentFromS3 = async (key) => {
   }
 };
 
+/**
+ * Sube un export del console de plataforma (CSV) y devuelve donde quedo.
+ *
+ * No reutiliza uploadInventoryExportToS3 por tres motivos concretos, no por
+ * gusto: aquel fija el ContentType de xlsx, mete la clave bajo
+ * `companies/<id>/inventory-exports/` y EXIGE companyId. Un export del
+ * console cruza compañias por definicion, asi que no hay un companyId que
+ * poner, y colgarlo del arbol de una compañia cualquiera seria mentir sobre
+ * a quien pertenece el fichero.
+ *
+ * Devuelve { bucket, key }. NO devuelve una URL prefirmada, a proposito: el
+ * fichero lleva datos de varias compañias y el contrato del console pide que
+ * se sirva por ruta autenticada, para que la descarga pase la misma puerta
+ * que paso el export y deje su propia fila de auditoria. Ver
+ * controller/platformExport.js.
+ */
+const uploadPlatformExportToS3 = async ({ filePath, fileName, operatorUid }) => {
+  if (!filePath || !fileName) {
+    throw new Error("Missing required parameters: filePath, fileName");
+  }
+  // La clave se calcula UNA vez: un reintento sobrescribe el mismo objeto en
+  // vez de dejar un huerfano por intento (misma razon que en el export de
+  // inventario).
+  const key = `platform-exports/${Date.now()}-${fileName}`;
+  const bucket = exportsBucket();
+
+  await sendWithRetry({
+    send: (command) => s3Client.send(command),
+    buildCommand: () =>
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: fs.createReadStream(filePath),
+        ContentType: "text/csv; charset=utf-8",
+        ContentDisposition: `attachment; filename="${fileName}"`,
+        Metadata: { scope: "platform-console", operatorUid: String(operatorUid || "") },
+      }),
+  });
+
+  return { bucket, key };
+};
+
+/**
+ * Abre un objeto de S3 para servirlo por una ruta autenticada.
+ *
+ * Devuelve { body, contentType, contentLength }, donde `body` es un stream
+ * que se canaliza a la respuesta. Es la alternativa a getTemporaryDownloadUrl
+ * cuando el fichero NO debe quedar accesible por enlace.
+ */
+const getExportObjectStream = async ({ bucket, key }) => {
+  if (!bucket || !key) throw new Error("Missing required parameters: bucket, key");
+  const out = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  return {
+    body: out.Body,
+    contentType: out.ContentType || "text/csv; charset=utf-8",
+    contentLength: out.ContentLength,
+  };
+};
+
 module.exports = {
+  uploadPlatformExportToS3,
+  getExportObjectStream,
   parseS3Location,
   uploadPdfToS3,
   uploadExcelToS3,
