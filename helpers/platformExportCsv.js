@@ -42,10 +42,10 @@ const line = (values) => values.map(cell).join(',') + '\r\n';
  */
 const createCsvWriter = ({ stream, columns }) => {
   if (!stream || typeof stream.write !== 'function') {
-    throw new TypeError('createCsvWriter: hace falta un stream con write()');
+    throw new TypeError('createCsvWriter: a stream with write() is required');
   }
   if (!Array.isArray(columns) || columns.length === 0) {
-    throw new TypeError('createCsvWriter: hacen falta columnas');
+    throw new TypeError('createCsvWriter: columns are required');
   }
 
   // El BOM de UTF-8. Sin el, Excel abre el fichero en la codificacion local y
