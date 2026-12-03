@@ -306,3 +306,255 @@ test('estando ya caído, un sondeo malo más no vuelve a anunciar nada', async (
 
   assert.strictEqual(result.changed, false, 'la alerta no se repite cada minuto mientras dure');
 });
+
+/* ---------------------------------------------------------------- *
+ * Historial por monitor
+ *
+ * Hasta ahora `monitor_state` tenia PRIMARY KEY (monitor) y cada cambio PISABA
+ * al anterior: solo quedaba el estado actual. Y `events` guarda la transicion
+ * del COMPONENTE, no la de cada worker, asi que una segunda caida mientras el
+ * componente ya estaba en rojo no dejaba rastro. Esto es lo que lo arregla.
+ * ---------------------------------------------------------------- */
+
+const HORA = 3600_000;
+const ventana = (horas) => ({
+  from: new Date(Date.UTC(2026, 0, 1, 0, 0, 0)).toISOString(),
+  to: new Date(Date.UTC(2026, 0, 1, 0, 0, 0) + horas * HORA).toISOString(),
+});
+
+test('una caida de una hora en diez es exactamente un 90 %', async () => {
+  const { uptimeFromTransitions } = await load();
+  const { from, to } = ventana(10);
+
+  const r = uptimeFromTransitions({
+    from,
+    to,
+    initial: 'operational',
+    transitions: [
+      { at: new Date(Date.parse(from) + 2 * HORA).toISOString(), from_status: 'operational', to_status: 'down' },
+      { at: new Date(Date.parse(from) + 3 * HORA).toISOString(), from_status: 'down', to_status: 'operational' },
+    ],
+  });
+
+  assert.strictEqual(r.downMs, HORA);
+  assert.strictEqual(r.incidents, 1);
+  assert.strictEqual(Math.round(r.uptime * 1000) / 1000, 0.9);
+});
+
+test('sin saber como entra la ventana NO se inventa un 100 %', async () => {
+  const { uptimeFromTransitions } = await load();
+  const { from, to } = ventana(10);
+
+  const r = uptimeFromTransitions({ from, to, initial: null, transitions: [] });
+
+  assert.strictEqual(r.unknown, true);
+  assert.strictEqual(r.uptime, null, 'un monitor del que no hay dato no es un monitor perfecto');
+});
+
+test('la primera transicion dice con que se entraba, si no hay estado previo', async () => {
+  const { uptimeFromTransitions } = await load();
+  const { from, to } = ventana(10);
+
+  // Sin `initial`, pero la transicion declara que VENIA de down.
+  const r = uptimeFromTransitions({
+    from,
+    to,
+    transitions: [
+      { at: new Date(Date.parse(from) + 1 * HORA).toISOString(), from_status: 'down', to_status: 'operational' },
+    ],
+  });
+
+  assert.strictEqual(r.unknown, false);
+  assert.strictEqual(r.downMs, HORA, 'la hora anterior a la recuperacion estaba caida');
+});
+
+test('una caida heredada cuenta su tiempo pero no inventa un incidente nuevo', async () => {
+  const { uptimeFromTransitions } = await load();
+  const { from, to } = ventana(10);
+
+  const r = uptimeFromTransitions({
+    from,
+    to,
+    initial: 'down',
+    transitions: [
+      { at: new Date(Date.parse(from) + 4 * HORA).toISOString(), from_status: 'down', to_status: 'operational' },
+    ],
+  });
+
+  assert.strictEqual(r.downMs, 4 * HORA);
+  assert.strictEqual(r.incidents, 0, 'empezo antes de la ventana: ya se conto en la suya');
+});
+
+test('una caida abierta al cerrar la ventana cuenta hasta el final', async () => {
+  const { uptimeFromTransitions } = await load();
+  const { from, to } = ventana(10);
+
+  const r = uptimeFromTransitions({
+    from,
+    to,
+    initial: 'operational',
+    transitions: [
+      { at: new Date(Date.parse(from) + 7 * HORA).toISOString(), from_status: 'operational', to_status: 'down' },
+    ],
+  });
+
+  assert.strictEqual(r.downMs, 3 * HORA, 'sigue caido: no se corta en la ultima transicion');
+});
+
+test('una transicion anterior a la ventana se recorta, no se extrapola', async () => {
+  const { uptimeFromTransitions } = await load();
+  const { from, to } = ventana(10);
+
+  const r = uptimeFromTransitions({
+    from,
+    to,
+    initial: 'operational',
+    transitions: [
+      // Dos horas ANTES del inicio.
+      { at: new Date(Date.parse(from) - 2 * HORA).toISOString(), from_status: 'operational', to_status: 'down' },
+      { at: new Date(Date.parse(from) + 1 * HORA).toISOString(), from_status: 'down', to_status: 'operational' },
+    ],
+  });
+
+  assert.strictEqual(r.downMs, HORA, 'solo la parte de dentro, no las dos horas de fuera');
+});
+
+test('el esquema declara monitor_events, o el historial no se guarda', async () => {
+  const sql = fs.readFileSync(
+    path.join(__dirname, '..', 'cloudflare', 'status-worker', 'schema.sql'),
+    'utf8'
+  );
+  assert.ok(/CREATE TABLE IF NOT EXISTS monitor_events/.test(sql));
+  assert.ok(/idx_monitor_events_monitor_at/.test(sql), 'sin indice, la consulta por monitor recorre la tabla');
+});
+
+/* ---------------------------------------------------------------- *
+ * `/ingest` guarda la transicion — con una D1 de mentira
+ * ---------------------------------------------------------------- */
+
+/** D1 minima: apunta cada SQL y devuelve lo que se le diga. */
+const fakeDB = ({ monitorStatus = null } = {}) => {
+  const sqls = [];
+  return {
+    sqls,
+    prepare(sql) {
+      sqls.push(sql.replace(/\s+/g, ' ').trim());
+      const api = {
+        bind: () => api,
+        run: async () => ({}),
+        all: async () => ({ results: [] }),
+        first: async () => {
+          if (/FROM monitor_state WHERE monitor/.test(sql)) {
+            return monitorStatus === null ? null : { status: monitorStatus };
+          }
+          return null;
+        },
+      };
+      return api;
+    },
+  };
+};
+
+const postIngest = async (env, body) =>
+  (await load()).default.fetch(
+    new Request('https://x/ingest', {
+      method: 'POST',
+      headers: { 'x-status-token': 't', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    env
+  );
+
+test('un cambio de estado deja fila en monitor_events', async () => {
+  const DB = fakeDB({ monitorStatus: 'operational' });
+  const res = await postIngest({ DB, INGEST_TOKEN: 't' }, {
+    monitor: { name: 'Delete worker' },
+    heartbeat: { status: 0 },
+  });
+
+  assert.strictEqual(res.status, 200);
+  assert.ok(
+    DB.sqls.some((s) => s.startsWith('INSERT INTO monitor_events')),
+    'sin esta fila el historial por worker no existe'
+  );
+});
+
+test('el MISMO estado repetido no duplica la fila', async () => {
+  const DB = fakeDB({ monitorStatus: 'down' });
+  await postIngest({ DB, INGEST_TOKEN: 't' }, {
+    monitor: { name: 'Delete worker' },
+    heartbeat: { status: 0 },
+  });
+
+  assert.ok(
+    !DB.sqls.some((s) => s.startsWith('INSERT INTO monitor_events')),
+    'un reintento de Kuma partiria un tramo en dos y desplazaria el calculo'
+  );
+});
+
+test('el primer avistamiento de un monitor tambien se guarda', async () => {
+  const DB = fakeDB({ monitorStatus: null });
+  await postIngest({ DB, INGEST_TOKEN: 't' }, {
+    monitor: { name: 'Email worker' },
+    heartbeat: { status: 1 },
+  });
+
+  assert.ok(DB.sqls.some((s) => s.startsWith('INSERT INTO monitor_events')));
+});
+
+test('se lee el estado anterior ANTES de pisarlo', async () => {
+  const DB = fakeDB({ monitorStatus: 'operational' });
+  await postIngest({ DB, INGEST_TOKEN: 't' }, {
+    monitor: { name: 'Delete worker' },
+    heartbeat: { status: 0 },
+  });
+
+  const lee = DB.sqls.findIndex((s) => /SELECT status FROM monitor_state WHERE monitor/.test(s));
+  const pisa = DB.sqls.findIndex((s) => s.startsWith('INSERT INTO monitor_state'));
+  assert.ok(lee !== -1 && pisa !== -1);
+  assert.ok(lee < pisa, 'al reves, el "anterior" seria el nuevo y no habria transicion nunca');
+});
+
+/* ---------------------------------------------------------------- *
+ * Las dos rutas nuevas
+ * ---------------------------------------------------------------- */
+
+test('/api/history.json exige el token', async () => {
+  const { default: worker } = await load();
+  const res = await worker.fetch(
+    new Request('https://x/api/history.json'),
+    { DB: fakeDB(), INGEST_TOKEN: 't' }
+  );
+  assert.strictEqual(res.status, 401);
+});
+
+test('/api/history.json sin token configurado no se abre: 503', async () => {
+  const { default: worker } = await load();
+  const res = await worker.fetch(new Request('https://x/api/history.json'), { DB: fakeDB() });
+  assert.strictEqual(res.status, 503);
+});
+
+test('/history nunca es empotrable: tiene un campo de token', async () => {
+  const { default: worker } = await load();
+  const res = await worker.fetch(new Request('https://x/history'), { DB: fakeDB(), INGEST_TOKEN: 't' });
+
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(res.headers.get('content-security-policy'), "frame-ancestors 'none'");
+  assert.strictEqual(res.headers.get('cache-control'), 'no-store');
+});
+
+test('la pagina del historial no lleva el secreto dentro', async () => {
+  const { default: worker } = await load();
+  const secreto = 'token-que-no-debe-salir-en-el-html';
+  const res = await worker.fetch(
+    new Request('https://x/history'),
+    { DB: fakeDB(), INGEST_TOKEN: secreto }
+  );
+  const html = await res.text();
+
+  // Es un cascaron: los datos los pide el navegador con el token que teclea el
+  // usuario. Si algun dia alguien incrusta el JSON o el secreto aqui, esta
+  // pagina —que se sirve SIN autenticar— pasa a filtrarlo.
+  assert.ok(!html.includes(secreto), 'el secreto no puede acabar en una pagina publica');
+  assert.ok(html.includes('/api/history.json'), 'los datos se piden aparte');
+});

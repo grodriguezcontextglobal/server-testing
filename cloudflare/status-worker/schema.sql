@@ -92,3 +92,26 @@ CREATE TABLE IF NOT EXISTS daily_uptime (
   total     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (component, day)
 );
+
+-- Historial POR MONITOR de lo que Kuma empuja.
+--
+-- POR QUE EXISTE: `monitor_state` tiene PRIMARY KEY (monitor), asi que cada
+-- cambio PISA al anterior y solo queda el estado actual. Y `events` guarda la
+-- transicion del COMPONENTE (`background_jobs` entero), no la de cada worker:
+-- si cae el de correo y despues el de borrados, el segundo no deja rastro
+-- porque el componente ya estaba en rojo. Resultado: hasta hoy no habia forma
+-- de responder "cuantas veces se paro el DeleteWorker en octubre".
+--
+-- Se guardan TRANSICIONES, no muestras. Eso hace el calculo de disponibilidad
+-- EXACTO en vez de muestreado —se sabe el instante de cada cambio— y ademas
+-- minusculo: un worker que cae una vez por semana son 104 filas al año.
+CREATE TABLE IF NOT EXISTS monitor_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  monitor     TEXT NOT NULL,
+  component   TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  from_status TEXT,            -- NULL = primera vez que se ve este monitor
+  to_status   TEXT NOT NULL    -- operational | down
+);
+CREATE INDEX IF NOT EXISTS idx_monitor_events_monitor_at ON monitor_events (monitor, at);
+CREATE INDEX IF NOT EXISTS idx_monitor_events_at ON monitor_events (at);
